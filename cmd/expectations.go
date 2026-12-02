@@ -14,18 +14,19 @@ const (
 	resourceStages          = "stages"
 	resourceProcedureStages = "procedure-stages"
 	resourceProcedures      = "procedures"
-	expectationsHelp        = "Read the directly attached root suite and ordered checks; does not evaluate or combine stage expectations. Returns 404 when no accessible suite exists."
-	setExpectationsHelp     = "Create or replace the complete definition for a STAGE or PROCEDURE_STAGE target. Requires edit permission. Omitted mode and is_gating reset to all and false. Identical submissions leave the suite unchanged; changed check lists receive new IDs."
-	deleteExpectationsHelp  = "Delete a stage or procedure-stage root suite and its owned checks by suite ID, not target ID. Requires target edit permission. Missing or inaccessible suites, unsupported owner types, and repeated deletion return 404. Does not evaluate expectations or release workflows."
+	expectationsFeatureHelp = "Case and procedure targets require the pro-2194-allow-creating-expectations-for-an-entire feature flag."
+	expectationsHelp        = "Read the directly attached root suite and ordered checks; does not evaluate or combine stage expectations. Returns 404 when no accessible suite exists. " + expectationsFeatureHelp
+	setExpectationsHelp     = "Create or replace the complete definition for a STAGE, PROCEDURE_STAGE, CASE, or PROCEDURE target. Output assertions support only stages and procedure stages. Requires edit permission. Omitted mode and is_gating reset to all and false. Identical submissions leave the suite unchanged; changed check lists receive new IDs. " + expectationsFeatureHelp
+	deleteExpectationsHelp  = "Delete a stage, procedure-stage, case, or procedure root suite and its owned checks by suite ID, not target ID. Requires target edit permission. Missing or inaccessible suites, unsupported owner types, and repeated deletion return 404. Does not evaluate expectations or release workflows. " + expectationsFeatureHelp
 )
 
 func newExpectationsWriteCmd() *cobra.Command {
-	cmd := &cobra.Command{Use: commandExpectations, Short: "Manage stage expectations"}
+	cmd := &cobra.Command{Use: commandExpectations, Short: "Manage expectations"}
 	addConfigNameFlag(cmd)
 	r := resource{name: commandExpectations, singular: "expectation suite"}
 	set := r.createCmd()
 	set.Use = "set"
-	set.Short = "Create or replace a stage's complete expectation definition"
+	set.Short = "Create or replace a target's complete expectation definition"
 	set.Long = setExpectationsHelp
 	remove := r.deleteCmd()
 	remove.Use = "delete <suite-id>"

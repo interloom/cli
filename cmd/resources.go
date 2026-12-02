@@ -86,6 +86,7 @@ func apiResources() []resource {
 			filterSort,
 			filterDirection,
 		}, fields: []field{
+			{name: keyName, usage: "new file name, including extension (cannot be empty)", onUpdate: true},
 			fieldSpaceID,
 			fieldCaseID,
 			fieldTags,

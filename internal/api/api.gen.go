@@ -543,6 +543,8 @@ func (e SetExpectationsRequestMode) Valid() bool {
 
 // Defines values for SetExpectationsTargetType.
 const (
+	SetExpectationsTargetTypeCASE           SetExpectationsTargetType = "CASE"
+	SetExpectationsTargetTypePROCEDURE      SetExpectationsTargetType = "PROCEDURE"
 	SetExpectationsTargetTypePROCEDURESTAGE SetExpectationsTargetType = "PROCEDURE_STAGE"
 	SetExpectationsTargetTypeSTAGE          SetExpectationsTargetType = "STAGE"
 )
@@ -550,6 +552,10 @@ const (
 // Valid indicates whether the value is a known member of the SetExpectationsTargetType enum.
 func (e SetExpectationsTargetType) Valid() bool {
 	switch e {
+	case SetExpectationsTargetTypeCASE:
+		return true
+	case SetExpectationsTargetTypePROCEDURE:
+		return true
 	case SetExpectationsTargetTypePROCEDURESTAGE:
 		return true
 	case SetExpectationsTargetTypeSTAGE:
@@ -627,6 +633,7 @@ const (
 	StateAssertionScopeInputObjectTypeNOTE           StateAssertionScopeInputObjectType = "NOTE"
 	StateAssertionScopeInputObjectTypePROCEDURE      StateAssertionScopeInputObjectType = "PROCEDURE"
 	StateAssertionScopeInputObjectTypePROCEDURESTAGE StateAssertionScopeInputObjectType = "PROCEDURE_STAGE"
+	StateAssertionScopeInputObjectTypeSKILL          StateAssertionScopeInputObjectType = "SKILL"
 	StateAssertionScopeInputObjectTypeSPACE          StateAssertionScopeInputObjectType = "SPACE"
 	StateAssertionScopeInputObjectTypeUSER           StateAssertionScopeInputObjectType = "USER"
 )
@@ -645,6 +652,8 @@ func (e StateAssertionScopeInputObjectType) Valid() bool {
 	case StateAssertionScopeInputObjectTypePROCEDURE:
 		return true
 	case StateAssertionScopeInputObjectTypePROCEDURESTAGE:
+		return true
+	case StateAssertionScopeInputObjectTypeSKILL:
 		return true
 	case StateAssertionScopeInputObjectTypeSPACE:
 		return true
@@ -1086,7 +1095,10 @@ type AssistantChat struct {
 	CreatedAt time.Time          `json:"created_at"`
 	Id        openapi_types.UUID `json:"id"`
 	Thread    ResourceLink       `json:"thread"`
-	UpdatedAt time.Time          `json:"updated_at"`
+
+	// Title Title generated from the chat's first message. Null until it has been generated.
+	Title     *string   `json:"title,omitempty"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 // Case defines model for Case.
@@ -2571,29 +2583,59 @@ type SimilarTaskScoreSource string
 
 // Skill defines model for Skill.
 type Skill struct {
-	CreatedAt   time.Time          `json:"created_at"`
-	Description string             `json:"description"`
-	Id          openapi_types.UUID `json:"id"`
+	// CreatedAt When the skill was created.
+	CreatedAt time.Time `json:"created_at"`
 
-	// Instructions Current instructions, visible to the manager or through an accessible equipped agent.
-	Instructions string             `json:"instructions"`
-	ManagerId    openapi_types.UUID `json:"manager_id"`
-	Name         string             `json:"name"`
-	UpdatedAt    time.Time          `json:"updated_at"`
+	// Description Saved when-to-use description.
+	Description string `json:"description"`
+
+	// Id Stable skill UUID.
+	Id openapi_types.UUID `json:"id"`
+
+	// Instructions Saved instructions, visible to the manager or through an accessible equipped agent.
+	Instructions string `json:"instructions"`
+
+	// ManagerId UUID of the human who manages the skill.
+	ManagerId openapi_types.UUID `json:"manager_id"`
+
+	// Name Saved skill name.
+	Name string `json:"name"`
+
+	// UpdatedAt When the skill was last saved.
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 // SkillSummary defines model for SkillSummary.
 type SkillSummary struct {
-	CanEdit             bool               `json:"can_edit"`
-	CanEquip            *bool              `json:"can_equip"`
-	CanLoad             *bool              `json:"can_load"`
-	CanReadInstructions bool               `json:"can_read_instructions"`
-	CanRemove           *bool              `json:"can_remove"`
-	Description         string             `json:"description"`
-	Id                  openapi_types.UUID `json:"id"`
-	ManagerId           openapi_types.UUID `json:"manager_id"`
-	Name                string             `json:"name"`
-	UpdatedAt           time.Time          `json:"updated_at"`
+	// CanEdit Whether the caller manages the skill.
+	CanEdit bool `json:"can_edit"`
+
+	// CanEquip Whether the caller may equip the skill on the target agent; null without a target agent.
+	CanEquip *bool `json:"can_equip"`
+
+	// CanLoad Whether the target agent may load the skill for the caller; null without a target agent.
+	CanLoad *bool `json:"can_load"`
+
+	// CanReadInstructions Whether the caller may read the saved instructions.
+	CanReadInstructions bool `json:"can_read_instructions"`
+
+	// CanRemove Whether the caller may remove the skill from the target agent; null without a target agent.
+	CanRemove *bool `json:"can_remove"`
+
+	// Description Saved when-to-use description.
+	Description string `json:"description"`
+
+	// Id Stable skill UUID.
+	Id openapi_types.UUID `json:"id"`
+
+	// ManagerId UUID of the human who manages the skill.
+	ManagerId openapi_types.UUID `json:"manager_id"`
+
+	// Name Saved skill name.
+	Name string `json:"name"`
+
+	// UpdatedAt When the skill was last saved.
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 // Space defines model for Space.
@@ -2691,11 +2733,11 @@ type StateAssertionDefinitionInputMode string
 
 // StateAssertionScopeInput defines model for StateAssertionScopeInput.
 type StateAssertionScopeInput struct {
-	// ObjectType Game-object type whose current state should be inspected.
+	// ObjectType Object type whose current state should be inspected. Assertions check only id, type, and supported properties stored in the object graph.
 	ObjectType StateAssertionScopeInputObjectType `json:"object_type"`
 }
 
-// StateAssertionScopeInputObjectType Game-object type whose current state should be inspected.
+// StateAssertionScopeInputObjectType Object type whose current state should be inspected. Assertions check only id, type, and supported properties stored in the object graph.
 type StateAssertionScopeInputObjectType string
 
 // TextPredicateInput defines model for TextPredicateInput.
@@ -2903,6 +2945,9 @@ type UpdateCaseRequest struct {
 type UpdateFileRequest struct {
 	// CaseId Move the file to a Case, or clear the parent when null. Provide at most one of space_id or case_id.
 	CaseId *openapi_types.UUID `json:"case_id,omitempty"`
+
+	// Name New file name, including its extension. Omit to keep the current name. Cannot be null, empty, or whitespace-only. Renames the existing file without changing its ID or content.
+	Name *string `json:"name,omitempty"`
 
 	// SpaceId Move the file to a Space, or clear the parent when null. Provide at most one of space_id or case_id.
 	SpaceId *openapi_types.UUID `json:"space_id,omitempty"`
@@ -3165,6 +3210,14 @@ type ListAssistantChatsParams struct {
 
 // CreateAssistantChatParams defines parameters for CreateAssistantChat.
 type CreateAssistantChatParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+
+	// IdempotencyKey Optional client-chosen key of 1 to 255 characters. Retrying a request with the same key and body for 7 days returns the original result instead of repeating the write. Reusing the key with a different body returns 409 idempotency_key_reused.
+	IdempotencyKey *string `json:"Idempotency-Key,omitempty"`
+}
+
+// DeleteAssistantChatParams defines parameters for DeleteAssistantChat.
+type DeleteAssistantChatParams struct {
 	Authorization *string `json:"authorization,omitempty"`
 }
 

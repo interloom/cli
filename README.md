@@ -238,14 +238,17 @@ expectations. A missing or inaccessible suite returns HTTP 404
 procedure does not currently copy its procedure-level expectations to a case.
 There are no pagination flags.
 
-Set a complete definition for a stage or procedure stage with a raw JSON body
+Set a complete definition for a stage, procedure stage, case, or procedure with a raw JSON body
 (`--data`, `--file`, or stdin):
 
 ```sh
 interloom expectations set --data '{"target":{"type":"STAGE","id":"<stage-id>"},"checks":[{"title":"Review the result","definition":{"type":"human_review"}}]}'
 ```
 
-Targets must be `STAGE` or `PROCEDURE_STAGE`, and you must have edit permission.
+Targets must be `STAGE`, `PROCEDURE_STAGE`, `CASE`, or `PROCEDURE`, and you must have edit permission.
+Case and procedure reads, writes, and deletion require the
+`pro-2194-allow-creating-expectations-for-an-entire` feature flag.
+Output assertions support only stages and procedure stages.
 Supply at least one check. This creates or replaces the complete definition;
 it does not append checks. Omitted `mode` and `is_gating` reset to `all` and
 `false`. Identical submissions leave the suite unchanged. Changed check lists
@@ -256,8 +259,10 @@ argument.
 For state-assertion scopes, use `object_type: "CASE"` for cases. The schema no
 longer accepts `"TASK"`. Raw expectation bodies pass through unchanged; update
 existing caller payloads to use `"CASE"`.
+Scopes also accept `object_type: "SKILL"`. State assertions check only `id`,
+`type`, and supported properties stored in the object graph.
 
-Delete a stage or procedure-stage suite with `interloom expectations delete
+Delete a stage, procedure-stage, case, or procedure suite with `interloom expectations delete
 <suite-id>`, or MCP `expectations_delete` with the suite ID in `id`. Use the
 root suite's `id` from a read or set response, not `target.id`. This deletes the
 suite and its owned checks and requires target edit permission. A successful
@@ -427,9 +432,14 @@ Files use the shared `list`/`get`/`update`/`delete` plus `upload` and `download`
 
 ```sh
 interloom files upload ./report.pdf --space-id <id>
+interloom files update <id> --name revised-report.pdf
 interloom files download <id> --out ./report.pdf
 interloom files download <id> > report.pdf      # stream to stdout
 ```
+
+File updates accept `--name`, or `name` in MCP `files_update`. Include the
+extension. Renaming keeps the file ID and content unchanged. Omit the name to
+keep it; null, empty, and whitespace-only names are rejected by the API.
 
 ## Case ingestions
 
@@ -507,20 +517,32 @@ interloom models list
 
 ## Assistant chats
 
-List or create the API key owner's personal Odin chats in the key's organization:
+List, create, or delete the API key owner's personal Odin chats in the key's organization:
 
 ```sh
 interloom assistant-chats list --limit 30
 interloom assistant-chats list --cursor <next_cursor>
 interloom assistant-chats list --all
 interloom assistant-chats create
+interloom assistant-chats delete <chat-id>
 ```
 
 Lists are newest first. Creation takes no body and returns an empty chat with
 a `thread` link. Use that thread ID with `threads messages create` to send a
 message and `threads events` to read replies. Sending returns the submitted
-event; assistant replies arrive asynchronously. The API has no chat get,
-update, or delete endpoint. These commands are not exposed as MCP tools.
+event; assistant replies arrive asynchronously. The API has no chat get or
+update endpoint. These commands are not exposed as MCP tools.
+Chat responses include an optional `title`, generated from the first message.
+The title is null until generation completes.
+
+Creation accepts `--idempotency-key <key>` (1–255 characters). Reuse the key
+within seven days to receive the same chat. The key is sent as an HTTP header;
+creation still sends no body. The CLI does not generate keys or retry automatically.
+
+Deletion permanently removes the chat and its thread and stops runs in progress.
+Pass the chat ID, not its thread ID. Legacy Odin chats can also be deleted.
+Success returns `{"id":"<chat-id>","deleted":true}`. Missing, other users', and
+already deleted chats return HTTP 404 `assistant_chat_not_found`.
 
 ## Threads
 

@@ -548,6 +548,41 @@ func TestMCPThreadMessageCreateSendsFileIDs(t *testing.T) {
 	}
 }
 
+func TestFileRename(t *testing.T) {
+	const filename = "Revised report.pdf"
+	const files = "files"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPatch || r.URL.Path != "/api/v1/public/files/file-rename" {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL)
+		}
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		if len(body) != 1 || body[keyName] != filename {
+			t.Errorf("unexpected rename body: %v", body)
+		}
+		_, _ = w.Write([]byte(`{"id":"file-rename","name":"Revised report.pdf"}`))
+	}))
+	defer server.Close()
+	setDatabaseTestEnv(t, server.URL)
+	root := newRootCmd()
+	root.SetArgs([]string{files, commandNameUpdate, "file-rename", "--" + keyName, filename})
+	if err := root.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	session := newTestMCPSession(t, client.New(server.URL, "test-key"))
+	result, err := session.CallTool(context.Background(), &mcpsdk.CallToolParams{
+		Name: "files_update", Arguments: map[string]any{"id": "file-rename", keyName: filename},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.IsError || !strings.Contains(toolResultText(t, result), filename) {
+		t.Fatalf("unexpected rename result: %v", result)
+	}
+}
+
 func TestMCPToolsCreateAndUpdateUseWriteEndpoints(t *testing.T) {
 	apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assertToolsWriteRequest(t, w, r)
