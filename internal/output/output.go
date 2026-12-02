@@ -42,8 +42,7 @@ func JSON(w io.Writer, raw json.RawMessage) error {
 
 // EmitError writes a JSON error envelope to stderr and returns the exit code.
 func EmitError(w io.Writer, err error) int {
-	var apiErr *client.APIError
-	if errors.As(err, &apiErr) {
+	if apiErr, ok := errors.AsType[*client.APIError](err); ok {
 		// The API already returns {"error": {...}}; pass it through verbatim.
 		if len(bytes.TrimSpace(apiErr.Body)) > 0 && json.Valid(apiErr.Body) {
 			_ = JSON(w, apiErr.Body)

@@ -33,7 +33,7 @@ func newVersionCmd() *cobra.Command {
 		Short: "Print the CLI version",
 		Args:  cobra.NoArgs,
 		RunE: func(_ *cobra.Command, _ []string) error {
-			return printResult([]byte(fmt.Sprintf(`{"version":%q}`, cliVersion())))
+			return printResult(fmt.Appendf(nil, `{"version":%q}`, cliVersion()))
 		},
 	}
 }

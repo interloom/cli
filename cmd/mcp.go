@@ -122,7 +122,7 @@ func runMCPHTTP(cmd *cobra.Command, mcpServer *mcpsdk.Server, endpoint, configNa
 	}
 	defer func() { _ = ln.Close() }()
 
-	httpServer := &http.Server{Handler: mux}
+	httpServer := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -226,7 +226,6 @@ func newInterloomMCPServer(c *client.Client) *mcpsdk.Server {
 
 func (s *mcpService) registerResourceTools(server *mcpsdk.Server) {
 	for _, r := range apiResources() {
-		r := r
 		server.AddTool(&mcpsdk.Tool{
 			Name:        r.name + "_list",
 			Description: fmt.Sprintf("List %s", r.name),
@@ -671,7 +670,7 @@ func (s *mcpService) deleteResourceHandler(r resource) mcpsdk.ToolHandler {
 			return toolErrorResult(err), nil
 		}
 		if len(bytes.TrimSpace(raw)) == 0 {
-			raw = []byte(fmt.Sprintf(`{"id":%q,"deleted":true}`, id))
+			raw = fmt.Appendf(nil, `{"id":%q,"deleted":true}`, id)
 		}
 		return toolJSONResult(raw), nil
 	}

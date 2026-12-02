@@ -362,7 +362,7 @@ func (r resource) deleteCmd() *cobra.Command {
 				return err
 			}
 			if len(raw) == 0 {
-				raw = []byte(fmt.Sprintf(`{"id":%q,"deleted":true}`, args[0]))
+				raw = fmt.Appendf(nil, `{"id":%q,"deleted":true}`, args[0])
 			}
 			return printResult(raw)
 		},

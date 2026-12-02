@@ -118,7 +118,7 @@ func newConfigDeleteCmd() *cobra.Command {
 				}
 				return err
 			}
-			return printResult([]byte(fmt.Sprintf(`{"config":%q,"status":"deleted"}`, name)))
+			return printResult(fmt.Appendf(nil, `{"config":%q,"status":"deleted"}`, name))
 		},
 	}
 }

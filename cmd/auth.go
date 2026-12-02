@@ -91,7 +91,7 @@ func runAuthLogin(cmd *cobra.Command, args []string) error {
 	}
 
 	fmt.Fprintf(os.Stderr, "Logged in to %s as organization %q (config %q) and set as current.\n", baseURL, orgSlug, name)
-	return printResult([]byte(fmt.Sprintf(`{"config_name":%q,"base_url":%q,"organization_slug":%q,"status":"authenticated"}`, name, baseURL, orgSlug)))
+	return printResult(fmt.Appendf(nil, `{"config_name":%q,"base_url":%q,"organization_slug":%q,"status":"authenticated"}`, name, baseURL, orgSlug))
 }
 
 // orgSlugFromUser extracts the organization slug from a /users/me response.

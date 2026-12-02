@@ -115,10 +115,7 @@ func fitCells(imgW, imgH, maxCols, maxRows int) (cols, rows int) {
 		return max(1, maxCols), max(1, maxRows)
 	}
 	cols = maxCols
-	rows = int(math.Round(float64(cols) * float64(imgH) / float64(imgW) / cellAspect))
-	if rows < 1 {
-		rows = 1
-	}
+	rows = max(int(math.Round(float64(cols)*float64(imgH)/float64(imgW)/cellAspect)), 1)
 	if rows > maxRows {
 		rows = maxRows
 		cols = int(math.Round(float64(rows) * cellAspect * float64(imgW) / float64(imgH)))
@@ -314,12 +311,12 @@ func kittyPlaceholderGrid(id uint32, cols, rows int) string {
 	msb := kittyDiacritics[(id>>24)&0xff]
 
 	var b strings.Builder
-	for row := 0; row < rows; row++ {
+	for row := range rows {
 		if row > 0 {
 			b.WriteByte('\n')
 		}
 		b.WriteString(fg)
-		for col := 0; col < cols; col++ {
+		for col := range cols {
 			b.WriteRune(kittyPlaceholder)
 			b.WriteRune(kittyDiacritics[row])
 			b.WriteRune(kittyDiacritics[col])

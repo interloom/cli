@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install the latest stable Go toolchain on Linux.
+# Install the Go toolchain from go.mod and the golangci-lint version CI uses.
 #
 # Assumes an apt-based Linux image with basic utilities available. Go is
 # installed from go.dev because distro packages often lag behind the latest
@@ -9,6 +9,8 @@ set -euo pipefail
 
 GO_INSTALL_DIR="${GO_INSTALL_DIR:-/usr/local/go}"
 GO_BIN_DIR="${GO_BIN_DIR:-/usr/local/bin}"
+# Keep in sync with .github/workflows/ci.yml.
+GOLANGCI_LINT_VERSION="${GOLANGCI_LINT_VERSION:-v2.15.0}"
 
 need() {
 	command -v "$1" >/dev/null 2>&1 || {
@@ -48,17 +50,29 @@ case "$(uname -m)" in
 		;;
 esac
 
+repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 if [[ -n "${GO_VERSION:-}" ]]; then
 	version="$GO_VERSION"
 else
-	version_text="$(curl -fsSL 'https://go.dev/VERSION?m=text')"
-	version="$(awk 'NR == 1 { print; exit }' <<<"$version_text")"
+	# Match CI, which reads the Go version from go.mod.
+	version="go$(awk '$1 == "go" { print $2; exit }' "$repo_dir/go.mod")"
 fi
 archive="${version}.linux-${go_arch}.tar.gz"
 download_url="https://go.dev/dl/${archive}"
 
+install_golangci_lint() {
+	if [[ -x "$GO_BIN_DIR/golangci-lint" ]] && "$GO_BIN_DIR/golangci-lint" version 2>/dev/null | grep -q "version ${GOLANGCI_LINT_VERSION#v} "; then
+		echo "golangci-lint ${GOLANGCI_LINT_VERSION} is already installed"
+		return
+	fi
+	echo "Installing golangci-lint ${GOLANGCI_LINT_VERSION} to ${GO_BIN_DIR}"
+	curl -fsSL "https://raw.githubusercontent.com/golangci/golangci-lint/${GOLANGCI_LINT_VERSION}/install.sh" |
+		"${sudo_cmd[@]}" sh -s -- -b "$GO_BIN_DIR" "$GOLANGCI_LINT_VERSION"
+}
+
 if [[ -x "$GO_INSTALL_DIR/bin/go" ]] && [[ "$($GO_INSTALL_DIR/bin/go env GOVERSION)" == "$version" ]]; then
 	echo "${version} is already installed at ${GO_INSTALL_DIR}"
+	install_golangci_lint
 	exit 0
 fi
 
@@ -68,7 +82,7 @@ trap 'rm -rf "$tmp_dir"' EXIT
 echo "Downloading ${download_url}"
 curl -fL --retry 3 -o "$tmp_dir/$archive" "$download_url"
 
-downloads_json="$(curl -fsSL 'https://go.dev/dl/?mode=json')"
+downloads_json="$(curl -fsSL 'https://go.dev/dl/?mode=json&include=all')"
 checksum="$(awk -v target="$archive" '
 $0 ~ "\"filename\"[[:space:]]*:[[:space:]]*\"" target "\"" { found = 1 }
 found && /"sha256"[[:space:]]*:/ {
@@ -95,3 +109,4 @@ echo "Installing ${version} to ${GO_INSTALL_DIR}"
 "${sudo_cmd[@]}" ln -sf "$GO_INSTALL_DIR/bin/gofmt" "$GO_BIN_DIR/gofmt"
 
 "$GO_BIN_DIR/go" version
+install_golangci_lint

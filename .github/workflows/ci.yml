@@ -3,11 +3,15 @@ name: CI
 on:
   push:
     branches:
-      - "**" # all branches, but not tags (those are handled by release.yml)
+      - main # other branches run through pull_request; tags run release.yml
   pull_request:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   lint:
@@ -20,7 +24,13 @@ jobs:
           go-version-file: go.mod
       - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
-          version: v2.12.2
+          version: v2.15.0
+      - name: go mod tidy
+        run: |
+          go mod tidy
+          git diff --exit-code go.mod go.sum
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
 
   test:
     name: test & build
@@ -31,4 +41,4 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go build ./...
-      - run: go test ./...
+      - run: go test -race ./...

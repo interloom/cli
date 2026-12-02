@@ -79,7 +79,7 @@ func newFilesDownloadCmd() *cobra.Command {
 			if err := c.FetchTo(cmd.Context(), f.DownloadURL, dst); err != nil {
 				return err
 			}
-			return printResult([]byte(fmt.Sprintf(`{"id":%q,"path":%q,"status":"downloaded"}`, args[0], out)))
+			return printResult(fmt.Appendf(nil, `{"id":%q,"path":%q,"status":"downloaded"}`, args[0], out))
 		},
 	}
 	cmd.Flags().String("out", "", "write to this path instead of stdout")

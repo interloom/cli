@@ -67,10 +67,7 @@ func (m model) layout() layoutInfo {
 	w, h := m.width, m.height
 	colW := m.columnWidths(w)
 
-	bodyH := h - layoutHeaderH - layoutFooterH
-	if bodyH < 0 {
-		bodyH = 0
-	}
+	bodyH := max(h-layoutHeaderH-layoutFooterH, 0)
 
 	// Partition the body between the list columns (top) and the detail pane
 	// (bottom). Both are bordered boxes, so colsH+detailH must equal bodyH
@@ -82,10 +79,7 @@ func (m model) layout() layoutInfo {
 		// Not enough room for two panes: give it all to the columns.
 		colsH, detailH = bodyH, 0
 	} else {
-		colsH = bodyH * 45 / 100
-		if colsH < layoutMinBox {
-			colsH = layoutMinBox
-		}
+		colsH = max(bodyH*45/100, layoutMinBox)
 		if bodyH-colsH < layoutMinBox {
 			colsH = bodyH - layoutMinBox
 		}
@@ -399,7 +393,7 @@ func renderLogoSheen(t float64) string {
 	for li, ln := range lines {
 		runes := []rune(ln)
 		var b strings.Builder
-		for x := 0; x < w; x++ {
+		for x := range w {
 			if x >= len(runes) || runes[x] == ' ' {
 				b.WriteByte(' ')
 				continue
@@ -695,7 +689,7 @@ func stripMentionMarks(s string) string {
 // firstLine returns the first non-empty line of s, collapsing internal runs of
 // whitespace so a multi-line message renders as a single tidy row.
 func firstLine(s string) string {
-	for _, ln := range strings.Split(s, "\n") {
+	for ln := range strings.SplitSeq(s, "\n") {
 		if t := strings.TrimSpace(ln); t != "" {
 			return strings.Join(strings.Fields(t), " ")
 		}
@@ -796,7 +790,7 @@ func (m model) columnLines(c colSpec, rowFn func(i, innerW int) string, innerW, 
 	}
 
 	lines := make([]string, 0, visRows)
-	for i := 0; i < visRows; i++ {
+	for i := range visRows {
 		idx := c.off + i
 		if idx >= c.count {
 			break
@@ -847,10 +841,7 @@ func overlayRight(line, cue string, w int) string {
 	} else {
 		left = ansi.Truncate(line, avail, "") // only padding clipped → silent
 	}
-	gap := w - lipglossWidth(left) - cueW
-	if gap < 1 {
-		gap = 1
-	}
+	gap := max(w-lipglossWidth(left)-cueW, 1)
 	return left + strings.Repeat(" ", gap) + cue
 }
 

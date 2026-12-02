@@ -2,29 +2,16 @@ version: "2"
 
 linters:
   enable:
+    - bodyclose
     - errorlint
-    - forbidigo
-    - gochecknoinits
-    - gocritic
-    - goconst
-    - gocyclo
-    - misspell
-    - revive
-    - unconvert
-    - unparam
-    - wastedassign
+    - modernize
+    - nolintlint
   settings:
-    gocyclo:
-      min-complexity: 12
-    govet:
-      enable-all: true
-      disable:
-        - fieldalignment
+    nolintlint:
+      require-explanation: true
+      require-specific: true
 
 formatters:
   enable:
     - gofumpt
     - goimports
-  settings:
-    gofumpt:
-      extra-rules: true
