@@ -73,6 +73,39 @@ func TestExpectationsDelete(t *testing.T) {
 	}
 }
 
+func TestExpectationsBeingGraded(t *testing.T) {
+	for _, operation := range []string{"set", "delete"} {
+		t.Run(operation, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte(`{"error":{"code":"expectations_being_graded","message":"These expectations are being graded. Try again shortly."}}`))
+			}))
+			defer server.Close()
+			setDatabaseTestEnv(t, server.URL)
+			args := []string{commandExpectations, operation, "suite-1"}
+			mcpArgs := map[string]any{"id": "suite-1"}
+			if operation == "set" {
+				args = []string{commandExpectations, operation, "--data", `{}`}
+				mcpArgs = map[string]any{keyData: map[string]any{}}
+			}
+			root := newRootCmd()
+			root.SetArgs(args)
+			var apiErr *client.APIError
+			if err := root.Execute(); !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusConflict || apiErr.Code != "expectations_being_graded" {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			session := newTestMCPSession(t, client.New(server.URL, "test-key"))
+			result, err := session.CallTool(context.Background(), &mcpsdk.CallToolParams{Name: "expectations_" + operation, Arguments: mcpArgs})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !result.IsError || !strings.Contains(toolResultText(t, result), "expectations_being_graded") {
+				t.Fatalf("unexpected result: %v", result)
+			}
+		})
+	}
+}
+
 func TestExpectationsSet(t *testing.T) {
 	for _, target := range []string{"STAGE", "PROCEDURE_STAGE", "CASE", "PROCEDURE"} {
 		t.Run(target, func(t *testing.T) {

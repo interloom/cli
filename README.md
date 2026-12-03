@@ -268,7 +268,10 @@ root suite's `id` from a read or set response, not `target.id`. This deletes the
 suite and its owned checks and requires target edit permission. A successful
 deletion returns `{"id":"<suite-id>","deleted":true}`. Missing or inaccessible
 suites, unsupported owner types, and repeated deletion return HTTP 404
-`expectations_not_found`. Deletion does not evaluate checks or release workflows.
+`expectations_not_found`. Deletion dismisses pending human reviews; a waiting
+stage or case can then continue. Recorded results remain in history.
+Set and delete return HTTP 409 `expectations_being_graded` during grading;
+try again shortly. The CLI does not retry automatically.
 
 MCP exposes `cases_expectations`, `procedures_expectations`,
 `stages_expectations`, and `procedure_stages_expectations`, each with a required
@@ -564,6 +567,10 @@ MCP `threads_messages_create` accepts `idempotency_key` separately from the
 body. Reuse a key with the same body within seven days to receive the original
 result without a duplicate message. A different body with the same key returns
 HTTP 409. The CLI does not generate keys or retry automatically.
+
+The API may save text longer than 40,000 characters as an attached text file.
+The message then keeps the beginning of the text and every mention. The CLI
+sends the full text unchanged; inspect the returned event for attachments.
 
 Thread event payloads can also contain `agent_invocation` links. Use the
 linked invocation ID to inspect an agent execution.

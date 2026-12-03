@@ -1382,7 +1382,9 @@ type CreateFileRequest struct {
 type CreateMessageRequest struct {
 	// FileIds Optional File IDs to attach to the created thread event.
 	FileIds *[]openapi_types.UUID `json:"file_ids,omitempty"`
-	Text    string                `json:"text"`
+
+	// Text Message text. Text longer than 40,000 characters may be saved as an attached text file; the message then keeps the beginning of the text and every mention in the text.
+	Text string `json:"text"`
 }
 
 // CreateNoteRequest defines model for CreateNoteRequest.

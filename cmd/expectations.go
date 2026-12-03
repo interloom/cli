@@ -16,8 +16,9 @@ const (
 	resourceProcedures      = "procedures"
 	expectationsFeatureHelp = "Case and procedure targets require the pro-2194-allow-creating-expectations-for-an-entire feature flag."
 	expectationsHelp        = "Read the directly attached root suite and ordered checks; does not evaluate or combine stage expectations. Returns 404 when no accessible suite exists. " + expectationsFeatureHelp
-	setExpectationsHelp     = "Create or replace the complete definition for a STAGE, PROCEDURE_STAGE, CASE, or PROCEDURE target. Output assertions support only stages and procedure stages. Requires edit permission. Omitted mode and is_gating reset to all and false. Identical submissions leave the suite unchanged; changed check lists receive new IDs. " + expectationsFeatureHelp
-	deleteExpectationsHelp  = "Delete a stage, procedure-stage, case, or procedure root suite and its owned checks by suite ID, not target ID. Requires target edit permission. Missing or inaccessible suites, unsupported owner types, and repeated deletion return 404. Does not evaluate expectations or release workflows. " + expectationsFeatureHelp
+	expectationsGradingHelp = "Returns 409 expectations_being_graded during grading; try again shortly."
+	setExpectationsHelp     = "Create or replace the complete definition for a STAGE, PROCEDURE_STAGE, CASE, or PROCEDURE target. Output assertions support only stages and procedure stages. Requires edit permission. Omitted mode and is_gating reset to all and false. Identical submissions leave the suite unchanged; changed check lists receive new IDs. " + expectationsFeatureHelp + " " + expectationsGradingHelp
+	deleteExpectationsHelp  = "Delete a stage, procedure-stage, case, or procedure root suite and its owned checks by suite ID, not target ID. Requires target edit permission. Dismisses pending human reviews; a waiting stage or case can then continue. Recorded results remain in history. Missing or inaccessible suites, unsupported owner types, and repeated deletion return 404. " + expectationsFeatureHelp + " " + expectationsGradingHelp
 )
 
 func newExpectationsWriteCmd() *cobra.Command {
