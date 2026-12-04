@@ -37,6 +37,48 @@ func (e AgentInvocationOutcome) Valid() bool {
 	}
 }
 
+// Defines values for AgentRequestKind.
+const (
+	Binary         AgentRequestKind = "binary"
+	MultipleChoice AgentRequestKind = "multiple_choice"
+	SingleChoice   AgentRequestKind = "single_choice"
+)
+
+// Valid indicates whether the value is a known member of the AgentRequestKind enum.
+func (e AgentRequestKind) Valid() bool {
+	switch e {
+	case Binary:
+		return true
+	case MultipleChoice:
+		return true
+	case SingleChoice:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AgentRequestState.
+const (
+	AgentRequestStateDismissed AgentRequestState = "dismissed"
+	AgentRequestStatePending   AgentRequestState = "pending"
+	AgentRequestStateResolved  AgentRequestState = "resolved"
+)
+
+// Valid indicates whether the value is a known member of the AgentRequestState enum.
+func (e AgentRequestState) Valid() bool {
+	switch e {
+	case AgentRequestStateDismissed:
+		return true
+	case AgentRequestStatePending:
+		return true
+	case AgentRequestStateResolved:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AgentToolLinkType.
 const (
 	AgentToolLinkTypeCustom   AgentToolLinkType = "custom"
@@ -81,19 +123,19 @@ func (e CaseIngestionStatus) Valid() bool {
 
 // Defines values for CaseIngestionFailedEntryStatus.
 const (
-	CaseIngestionFailedEntryStatusFailed  CaseIngestionFailedEntryStatus = "failed"
-	CaseIngestionFailedEntryStatusSkipped CaseIngestionFailedEntryStatus = "skipped"
-	CaseIngestionFailedEntryStatusSuccess CaseIngestionFailedEntryStatus = "success"
+	Failed  CaseIngestionFailedEntryStatus = "failed"
+	Skipped CaseIngestionFailedEntryStatus = "skipped"
+	Success CaseIngestionFailedEntryStatus = "success"
 )
 
 // Valid indicates whether the value is a known member of the CaseIngestionFailedEntryStatus enum.
 func (e CaseIngestionFailedEntryStatus) Valid() bool {
 	switch e {
-	case CaseIngestionFailedEntryStatusFailed:
+	case Failed:
 		return true
-	case CaseIngestionFailedEntryStatusSkipped:
+	case Skipped:
 		return true
-	case CaseIngestionFailedEntryStatusSuccess:
+	case Success:
 		return true
 	default:
 		return false
@@ -1031,6 +1073,61 @@ type AgentListItem struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
+// AgentRequest defines model for AgentRequest.
+type AgentRequest struct {
+	// AnswerText Text submitted with the answer.
+	AnswerText *string       `json:"answer_text,omitempty"`
+	Case       *ResourceLink `json:"case,omitempty"`
+
+	// ClosureReason Why a dismissed request was closed: human_dismissed when a person dismissed it, or work_cancelled, work_replaced, or case_closed when Interloom closed it.
+	ClosureReason *string `json:"closure_reason,omitempty"`
+
+	// Context Supporting context from the agent.
+	Context          *string              `json:"context,omitempty"`
+	CreatedAt        time.Time            `json:"created_at"`
+	Id               openapi_types.UUID   `json:"id"`
+	Kind             AgentRequestKind     `json:"kind"`
+	Options          []AgentRequestOption `json:"options"`
+	Question         string               `json:"question"`
+	RequestingAgent  ResourceLink         `json:"requesting_agent"`
+	RespondedAt      *time.Time           `json:"responded_at,omitempty"`
+	RespondedByAgent *ResourceLink        `json:"responded_by_agent,omitempty"`
+	Responder        *ResourceLink        `json:"responder,omitempty"`
+
+	// SelectedOptionIds Options chosen in the answer.
+	SelectedOptionIds *[]string         `json:"selected_option_ids,omitempty"`
+	State             AgentRequestState `json:"state"`
+	Thread            ResourceLink      `json:"thread"`
+	UpdatedAt         time.Time         `json:"updated_at"`
+}
+
+// AgentRequestAnswer defines model for AgentRequestAnswer.
+type AgentRequestAnswer struct {
+	// AnswerText Optional plain-text answer, with or without selected options.
+	AnswerText *string `json:"answer_text,omitempty"`
+
+	// SelectedOptionIds IDs of the chosen options. May be empty when answer_text is set.
+	SelectedOptionIds *[]string `json:"selected_option_ids,omitempty"`
+}
+
+// AgentRequestKind defines model for AgentRequestKind.
+type AgentRequestKind string
+
+// AgentRequestOption defines model for AgentRequestOption.
+type AgentRequestOption struct {
+	// Description Supporting explanation of the choice.
+	Description *string `json:"description,omitempty"`
+
+	// Id Option ID to send in selected_option_ids.
+	Id string `json:"id"`
+
+	// Label Visible choice text.
+	Label string `json:"label"`
+}
+
+// AgentRequestState defines model for AgentRequestState.
+type AgentRequestState string
+
 // AgentToolLink defines model for AgentToolLink.
 type AgentToolLink struct {
 	// Id Unique identifier for the assigned tool.
@@ -1873,6 +1970,18 @@ type InvocationTokenUsage struct {
 	CachedInputTokens     *int `json:"cached_input_tokens"`
 	InputTokens           *int `json:"input_tokens"`
 	OutputTokens          *int `json:"output_tokens"`
+}
+
+// ListAgentRequestsResponse defines model for ListAgentRequestsResponse.
+type ListAgentRequestsResponse struct {
+	// Data Items in the current page.
+	Data []AgentRequest `json:"data"`
+
+	// HasMore Whether more items are available after this page.
+	HasMore bool `json:"has_more"`
+
+	// NextCursor Opaque cursor for the next page. Pass this value as cursor on the next request with the same filters and sort options.
+	NextCursor *string `json:"next_cursor,omitempty"`
 }
 
 // ListAgentsResponse defines model for ListAgentsResponse.
@@ -3137,6 +3246,31 @@ type ValidationErrorResponse struct {
 // apiKeyAuthContextKey is the context key for ApiKeyAuth security scheme
 type apiKeyAuthContextKey string
 
+// ListAgentRequestsParams defines parameters for ListAgentRequests.
+type ListAgentRequestsParams struct {
+	// Limit Maximum number of agent requests to return.
+	Limit *int `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Cursor Opaque cursor from next_cursor in a previous response.
+	Cursor        *string `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// GetAgentRequestParams defines parameters for GetAgentRequest.
+type GetAgentRequestParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// AnswerAgentRequestParams defines parameters for AnswerAgentRequest.
+type AnswerAgentRequestParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// DismissAgentRequestParams defines parameters for DismissAgentRequest.
+type DismissAgentRequestParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
 // ListAgentsParams defines parameters for ListAgents.
 type ListAgentsParams struct {
 	// Limit Maximum number of agents to return.
@@ -3846,6 +3980,9 @@ type ListUserRelationshipsParams struct {
 	Cursor        *string `form:"cursor,omitempty" json:"cursor,omitempty"`
 	Authorization *string `json:"authorization,omitempty"`
 }
+
+// AnswerAgentRequestJSONRequestBody defines body for AnswerAgentRequest for application/json ContentType.
+type AnswerAgentRequestJSONRequestBody = AgentRequestAnswer
 
 // CreateAgentJSONRequestBody defines body for CreateAgent for application/json ContentType.
 type CreateAgentJSONRequestBody = CreateAgentRequest

@@ -6,6 +6,7 @@ const resourceOutboundNetworks = "outbound-networks"
 // shape here so Cobra commands and MCP tools do not drift.
 func apiResources() []resource {
 	return []resource{
+		{name: resourceAgentRequests, singular: "agent request", readOnly: true},
 		{name: resourceSkills, singular: "skill", idempotentCreate: true, idempotentUpdate: true, filters: []filter{
 			{name: "scope", usage: "discovery (default), managed, eligible, or equipped"},
 			{name: "search", usage: "search skill metadata"},

@@ -461,6 +461,37 @@ interloom users list
 interloom users get <id>
 ```
 
+## Agent requests
+
+```sh
+interloom agent-requests list --all
+interloom agent-requests get <id>
+interloom agent-requests answer <id> --selected-option-ids <option-id> --answer-text "Use this option."
+interloom agent-requests answer <id> --data '{"answer_text":"Another answer"}'
+interloom agent-requests dismiss <id>
+```
+
+The list contains pending requests in the API key owner's Inbox, newest first.
+Answered and dismissed requests leave the list. A page can be short or empty
+while `has_more` is true; use `--all` or follow `next_cursor`.
+Get can read requests in cases and Odin chats that the API key owner can read.
+
+Answer accepts typed fields or JSON through `--data`, `--file`, or stdin.
+Use option IDs from the request, not their labels. Binary and single-choice
+requests accept at most one option; multiple-choice requests accept several.
+Answer text can replace option selection. An answer closes the request for
+everyone and resumes the agent. Dismissal closes it without an answer, does
+not resume the agent, and blocks a waiting stage.
+
+Repeating the same answer or dismissal returns the closed request. Conflicting
+actions return `409 agent_request_closed`; inactive work can return
+`409 agent_request_obsolete`. Invalid answers return
+`400 invalid_agent_request_answer`.
+
+MCP exposes `agent-requests_list`, `agent-requests_get`,
+`agent-requests_answer`, and `agent-requests_dismiss`. Action tools take `id`;
+answer also takes `answer_text` and `selected_option_ids`, or a raw `data` object.
+
 ## Agent tools
 
 List or replace the tools assigned to an Agent. For assistants, replacement

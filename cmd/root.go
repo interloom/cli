@@ -53,6 +53,7 @@ func newRootCmd() *cobra.Command {
 		newExpectationsWriteCmd(),
 		newResourceCmd(apiResource(resourceSkills)),
 		newAgentsCmd(),
+		newAgentRequestsCmd(),
 		newAssistantChatsCmd(),
 		newResourceCmd(apiResource(resourceModels)),
 		newResourceCmd(apiResource(resourceOutboundNetworks)),
