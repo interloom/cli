@@ -599,7 +599,7 @@ body. Reuse a key with the same body within seven days to receive the original
 result without a duplicate message. A different body with the same key returns
 HTTP 409. The CLI does not generate keys or retry automatically.
 
-The API may save text longer than 40,000 characters as an attached text file.
+The API saves text longer than 40,000 characters as an attached text file.
 The message then keeps the beginning of the text and every mention. The CLI
 sends the full text unchanged; inspect the returned event for attachments.
 
