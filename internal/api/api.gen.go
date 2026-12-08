@@ -1896,7 +1896,8 @@ type File struct {
 	Size int `json:"size"`
 
 	// Tags Tags assigned to the file, represented as simple names.
-	Tags *[]string `json:"tags,omitempty"`
+	Tags          *[]string          `json:"tags,omitempty"`
+	ThumbnailUrls *FileThumbnailUrls `json:"thumbnail_urls,omitempty"`
 
 	// Type Public resource type for the file.
 	Type *string `json:"type,omitempty"`
@@ -1909,6 +1910,15 @@ type File struct {
 type FilePayload struct {
 	File        ResourceLink `json:"file"`
 	PayloadType string       `json:"payload_type"`
+}
+
+// FileThumbnailUrls defines model for FileThumbnailUrls.
+type FileThumbnailUrls struct {
+	// Large Signed URL for the 480 pixel wide preview.
+	Large string `json:"large"`
+
+	// Small Signed URL for the 96 pixel wide preview.
+	Small string `json:"small"`
 }
 
 // GameObject defines model for GameObject.

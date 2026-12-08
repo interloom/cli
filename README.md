@@ -444,6 +444,15 @@ File updates accept `--name`, or `name` in MCP `files_update`. Include the
 extension. Renaming keeps the file ID and content unchanged. Omit the name to
 keep it; null, empty, and whitespace-only names are rejected by the API.
 
+File responses can include `thumbnail_urls` with short-lived signed URLs for
+WebP previews: `small` is 96 pixels wide and `large` is 480 pixels wide. The
+CLI and MCP return these URLs unchanged. The field is null when the
+`rasterizer-thumbnails` feature flag is off. A preview URL returns HTTP 404
+when no thumbnail is available, including unsupported file types or temporary
+rendering failures. The first preview request after upload or replacement
+renders the thumbnail and can take a few seconds. Read the file again to get
+fresh URLs. `files download` still downloads the original file.
+
 ## Case ingestions
 
 ```sh
