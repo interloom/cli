@@ -1917,7 +1917,7 @@ type FileThumbnailUrls struct {
 	// Large Signed URL for the 480 pixel wide preview.
 	Large string `json:"large"`
 
-	// Small Signed URL for the 96 pixel wide preview.
+	// Small Signed URL for the 192 pixel wide preview.
 	Small string `json:"small"`
 }
 
