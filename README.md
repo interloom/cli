@@ -179,10 +179,12 @@ interloom agents skills remove <agent-id> <skill-id>
 
 List scopes are `discovery` (default), `managed`, `eligible`, and `equipped`.
 Lists return metadata and permission fields, never instructions. Get returns
-instructions only when the caller manages the skill or has access through an
+instructions only to owners, managers, or callers with access through an
 equipped agent. Creating a skill does not equip it. Updates change only supplied
-fields; an empty string clears instructions and null is rejected. Deleting a
-skill also removes it from all equipped agents. A successful delete returns
+fields; an empty string clears instructions and null is rejected. Owners and
+managers can edit content. Only the owner can delete a skill; other callers get
+HTTP 403 `skill_owner_required`. Deleting a skill also removes it from all
+equipped agents. A successful delete returns
 `{"id":"<skill-id>","deleted":true}`. Delete does not accept an idempotency key;
 a missing skill returns HTTP 404 `skill_not_found`.
 
@@ -192,13 +194,16 @@ absent assignment, including an unknown skill ID, succeeds without changing
 anything. It does not delete the skill. Assignment commands return `agent_id`,
 `skill_id`, and `equipped` (true after equip, false after remove).
 
-Only the current manager can transfer a skill to an active human member of
-the same organization. Send `manager_id` alone, through `--manager-id` or MCP
+Only the owner can transfer skill ownership to an active human member of
+the same organization; other callers get HTTP 403 `skill_owner_required`. Send `manager_id` alone, through `--manager-id` or MCP
 `skills_update`; do not combine it with content fields or an idempotency key.
-Null is rejected. A transfer leaves content and agent assignments unchanged.
+Null is rejected. Both the old and new owner lose any additional manager
+grants. Other managers, content, and agent assignments stay unchanged.
 
 Create, content update, equip, and remove accept `--idempotency-key`. Reuse a key with
 the same request for up to seven days; a different body returns HTTP 409.
+A keyed retry returns the original result only while the caller can still read
+the skill; otherwise it returns HTTP 404 `skill_not_found`.
 The CLI does not generate keys or retry automatically.
 
 MCP exposes `skills_list`, `skills_get`, `skills_create`, `skills_update`, `skills_delete`,
@@ -524,6 +529,13 @@ interloom tools create -f tool.json
 interloom tools update <tool-id> --description "Updated description"
 interloom tools update <tool-id> --secret-ids <secret-id-1>,<secret-id-2>
 ```
+
+Owners and managers can edit a tool; `is_editable` shows whether you can.
+With `--secret-ids`, you can keep or remove any attached secret, but you can
+newly attach only secrets you created. Only the owner can transfer ownership
+with `--manager-id`, sent alone; other callers get HTTP 403
+`tool_owner_required`. Attached secrets stay attached after a transfer. Both
+the old and new owner lose any additional manager grants; other managers stay.
 
 Use `outbound-networks list` to find available sandbox network IDs. This list
 has no pagination. Set `--outbound-network <id>` on `tools create` or `tools

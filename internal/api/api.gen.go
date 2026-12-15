@@ -2713,10 +2713,10 @@ type Skill struct {
 	// Id Stable skill UUID.
 	Id openapi_types.UUID `json:"id"`
 
-	// Instructions Saved instructions, visible to the manager or through an accessible equipped agent.
+	// Instructions Saved instructions, visible to owners, managers or through an accessible equipped agent.
 	Instructions string `json:"instructions"`
 
-	// ManagerId UUID of the human who manages the skill.
+	// ManagerId UUID of the skill owner.
 	ManagerId openapi_types.UUID `json:"manager_id"`
 
 	// Name Saved skill name.
@@ -2749,7 +2749,7 @@ type SkillSummary struct {
 	// Id Stable skill UUID.
 	Id openapi_types.UUID `json:"id"`
 
-	// ManagerId UUID of the human who manages the skill.
+	// ManagerId UUID of the skill owner.
 	ManagerId openapi_types.UUID `json:"manager_id"`
 
 	// Name Saved skill name.
@@ -2908,7 +2908,7 @@ type Tool struct {
 	// InputSchema JSON Schema describing the input accepted by the tool.
 	InputSchema map[string]interface{} `json:"input_schema"`
 
-	// IsEditable Whether the authenticated user manages and can edit the tool.
+	// IsEditable Whether the authenticated user owns or manages the tool and can edit it.
 	IsEditable bool          `json:"is_editable"`
 	Manager    *ResourceLink `json:"manager,omitempty"`
 
@@ -3008,7 +3008,7 @@ type ToolListItem struct {
 	// Id Unique identifier for the tool.
 	Id openapi_types.UUID `json:"id"`
 
-	// IsEditable Whether the authenticated user manages and can edit the tool.
+	// IsEditable Whether the authenticated user owns or manages the tool and can edit it.
 	IsEditable bool `json:"is_editable"`
 
 	// Name Human-readable tool name.
@@ -3105,7 +3105,7 @@ type UpdateSkillRequest struct {
 	// Instructions Omit to leave unchanged. An empty string clears instructions; null is rejected.
 	Instructions *string `json:"instructions,omitempty"`
 
-	// ManagerId Transfer management to an active human member of the skill's organization. Only the current manager may transfer. Omit to leave unchanged; null is rejected. Cannot be combined with content updates or Idempotency-Key. Content and agent assignments remain unchanged.
+	// ManagerId Transfer ownership to an active human member of the skill's organization. Only the owner may transfer. Omit to leave unchanged; null is rejected. Cannot be combined with content updates or Idempotency-Key. Both owners lose any additional manager grants. Other managers, content and agent assignments remain unchanged.
 	ManagerId *openapi_types.UUID `json:"manager_id,omitempty"`
 
 	// Name Omit to leave unchanged. Null is rejected.
@@ -3126,7 +3126,7 @@ type UpdateToolRequest struct {
 	// InputSchema Updated input JSON Schema. Omit to leave unchanged.
 	InputSchema *map[string]interface{} `json:"input_schema,omitempty"`
 
-	// ManagerId New manager user ID. The tool must have no associated secrets, and manager_id cannot be combined with other updates.
+	// ManagerId New owner user ID. Only the owner may transfer. Attached secrets stay attached, and manager_id cannot be combined with other updates. Both owners lose any additional manager grants; other managers remain.
 	ManagerId *openapi_types.UUID `json:"manager_id,omitempty"`
 
 	// Name Updated unique tool name. Omit to leave unchanged.
@@ -3138,7 +3138,7 @@ type UpdateToolRequest struct {
 	// Script Updated Python script. Omit to leave unchanged.
 	Script *string `json:"script,omitempty"`
 
-	// SecretIds Replacement secret ID list. Pass an empty list to remove all secrets; omit to leave unchanged.
+	// SecretIds Replacement secret ID list. Owners and managers may keep or remove any attached secret, but may newly attach only secrets they created. Pass an empty list to remove all secrets; omit to leave unchanged.
 	SecretIds *[]openapi_types.UUID `json:"secret_ids,omitempty"`
 }
 

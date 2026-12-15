@@ -15,7 +15,7 @@ func apiResources() []resource {
 			{name: keyName, usage: "Skill name", onCreate: true, onUpdate: true, required: true},
 			{name: keyDescription, usage: "Skill description", onCreate: true, onUpdate: true, required: true},
 			{name: "instructions", usage: "Skill instructions; empty string clears them on update, null is rejected", onCreate: true, onUpdate: true, required: true},
-			{name: "manager_id", usage: "transfer to an active human member; current manager only; cannot combine with content or idempotency key", onUpdate: true},
+			{name: "manager_id", usage: "transfer ownership to an active human member; owner only; cannot combine with content or idempotency key", onUpdate: true},
 		}},
 		{name: resourceSpaces, singular: "space", hasRelationships: true, fields: []field{
 			{name: keyName, usage: "Space name", onCreate: true, onUpdate: true, required: true},
@@ -74,8 +74,8 @@ func apiResources() []resource {
 			{name: keyDescription, usage: "Tool description", onCreate: true, onUpdate: true, required: true},
 			{name: keyScript, usage: "Python tool script", onCreate: true, onUpdate: true, required: true},
 			{name: "outbound_network", usage: "sandbox network ID: internet, disabled, or an ID from outbound-networks list", onCreate: true, onUpdate: true},
-			{name: keySecretIDs, usage: "associated Secret IDs (repeatable)", multi: true, onCreate: true, onUpdate: true},
-			{name: "manager_id", usage: "new manager User ID", onUpdate: true},
+			{name: keySecretIDs, usage: "associated Secret IDs (repeatable); newly attached secrets must be ones you created", multi: true, onCreate: true, onUpdate: true},
+			{name: "manager_id", usage: "new owner User ID; owner only; cannot combine with other fields", onUpdate: true},
 		}},
 		{name: resourceSecrets, singular: "secret", noGet: true, noUpdate: true, fields: []field{
 			{name: keyName, usage: "Secret name", onCreate: true, required: true},
