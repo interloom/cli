@@ -154,6 +154,11 @@ func (c *Client) Create(ctx context.Context, resource string, body []byte, heade
 	return c.do(ctx, http.MethodPost, "/"+resource, nil, bytes.NewReader(body), "application/json", headers...)
 }
 
+// CreateRaw posts a non-JSON body, such as audio bytes, with its content type.
+func (c *Client) CreateRaw(ctx context.Context, resource string, query url.Values, body io.Reader, contentType string) (json.RawMessage, error) {
+	return c.do(ctx, http.MethodPost, "/"+resource, query, body, contentType)
+}
+
 // Update patches a single resource with a JSON body.
 func (c *Client) Update(ctx context.Context, resource, id string, body []byte, headers ...http.Header) (json.RawMessage, error) {
 	return c.do(ctx, http.MethodPatch, "/"+resource+"/"+url.PathEscape(id), nil, bytes.NewReader(body), "application/json", headers...)

@@ -458,6 +458,35 @@ rendering failures. The first preview request after upload or replacement
 renders the thumbnail and can take a few seconds. Read the file again to get
 fresh URLs. `files download` still downloads the original file.
 
+## Dictation
+
+Transcribe one local audio clip with the organization's voice model:
+
+```sh
+interloom dictation transcribe ./clip.m4a
+interloom dictation transcribe ./clip.webm --languages de,en --recorded-seconds 4.2
+interloom dictation transcribe ./clip.bin --content-type audio/ogg --thread-id <thread-id>
+```
+
+The CLI sends the raw file bytes and returns `{"text":"..."}`. It infers the
+content type from the extension (`.m4a`, `.mp4`, `.aac`, `.mp3`, `.ogg`,
+`.oga`, `.opus`, `.wav`, `.webm`, `.flac`); use `--content-type` for other
+names. Supported types are `audio/flac`, `audio/mp4`, `audio/mpeg`,
+`audio/ogg`, `audio/wav`, `audio/webm`, and `audio/x-wav`. Clips can be up to
+25,000,000 bytes.
+
+`--languages` takes up to five ISO 639-1 codes, most likely first;
+single-language models use the first. Omit it for automatic detection.
+`--recorded-seconds` (0–86,400) and `--thread-id` only add usage metrics. The
+service does not store the audio or the transcript.
+
+Errors: `403 dictation_unavailable` (dictation off or no voice model),
+`400 empty_audio`, `413 audio_too_large`, `415 unsupported_audio_type`,
+`502 transcription_failed`, and `504 transcription_timed_out`.
+
+MCP exposes `dictation_transcribe` with a required local `audio` path and
+optional `content_type`, `languages`, `recorded_seconds`, and `thread_id`.
+
 ## Case ingestions
 
 ```sh

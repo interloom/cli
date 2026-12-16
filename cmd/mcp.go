@@ -222,6 +222,7 @@ func newInterloomMCPServer(c *client.Client) *mcpsdk.Server {
 	svc.registerSpaceEmailTools(server)
 	svc.registerCaseStageTools(server)
 	svc.registerAgentRequestTools(server)
+	svc.registerDictationTools(server)
 	return server
 }
 

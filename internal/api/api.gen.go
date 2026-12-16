@@ -1747,6 +1747,11 @@ type DatabaseSpace struct {
 	Url *string `json:"url,omitempty"`
 }
 
+// DictationTranscription defines model for DictationTranscription.
+type DictationTranscription struct {
+	Text string `json:"text"`
+}
+
 // DisabledSpaceTrigger defines model for DisabledSpaceTrigger.
 type DisabledSpaceTrigger struct {
 	// TriggerType Null when the space has no active triage trigger.
@@ -3526,6 +3531,14 @@ type QueryDatabaseParams struct {
 // UpsertDatabaseRowsParams defines parameters for UpsertDatabaseRows.
 type UpsertDatabaseRowsParams struct {
 	Authorization *string `json:"authorization,omitempty"`
+}
+
+// TranscribeDictationEndpointDictationTranscriptionsPostParams defines parameters for TranscribeDictationEndpointDictationTranscriptionsPost.
+type TranscribeDictationEndpointDictationTranscriptionsPostParams struct {
+	Languages       *[]string           `form:"languages,omitempty" json:"languages,omitempty"`
+	RecordedSeconds *float32            `form:"recorded_seconds,omitempty" json:"recorded_seconds,omitempty"`
+	ThreadId        *openapi_types.UUID `form:"thread_id,omitempty" json:"thread_id,omitempty"`
+	Authorization   *string             `json:"authorization,omitempty"`
 }
 
 // SetExpectationsParams defines parameters for SetExpectations.

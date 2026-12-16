@@ -60,6 +60,7 @@ func newRootCmd() *cobra.Command {
 		newResourceCmd(apiResource(resourceTools)),
 		newResourceCmd(apiResource(resourceSecrets)),
 		newFilesCmd(),
+		newDictationCmd(),
 		newUsersCmd(),
 		newThreadsCmd(),
 		newInvocationsCmd(),
