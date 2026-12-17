@@ -18,7 +18,13 @@ cargo install --locked --git https://github.com/interloom/cli
 
 Or grab a prebuilt binary from the [releases](https://github.com/interloom/cli/releases).
 
-Existing configs work without migration. The Rust CLI does not include `tui`.
+Existing configs work without migration. To use `interloom tui`, replace the
+Rust CLI with version 0.34.0:
+
+```sh
+npm install -g @interloom/cli@0.34.0
+```
+
 If your setup script uses `go install github.com/interloom/cli@latest`, replace
 that step with the npm or Cargo command above before you upgrade.
 

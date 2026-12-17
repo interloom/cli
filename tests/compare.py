@@ -162,6 +162,12 @@ for status in (400, 401, 403, 404, 409, 422, 500):
     cli(['cases', 'get', 'id'])
 status = 200
 
+for args in (['tui'], ['tui', '-c', 'dev']):
+    p = subprocess.run([bins[1], *args], env=envs[1], capture_output=True, timeout=5)
+    assert p.returncode == 1 and not p.stdout
+    notice = json.loads(p.stderr)['error']['message']
+    assert 'TUI was removed' in notice and 'npm install -g @interloom/cli@0.34.0' in notice
+
 testing_mcp = True
 processes = [subprocess.Popen([exe, 'mcp'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               text=True, env=env) for exe, env in zip(bins, envs)]

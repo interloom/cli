@@ -1730,6 +1730,15 @@ fn config_cmd() -> Cmd {
         .sub(delete)
 }
 
+fn tui_cmd() -> Cmd {
+    const NOTICE: &str = "The TUI was removed. To use it, install version 0.34.0 with this command: npm install -g @interloom/cli@0.34.0";
+    let mut cmd = Cmd::new("tui", NOTICE)
+        .flag(Flag::new(Kind::Str, "config-name", "name of the config to use").short(b'c'))
+        .run(|_| Err(Error::msg(NOTICE)));
+    cmd.hidden = true;
+    cmd
+}
+
 fn version_cmd() -> Cmd {
     Cmd::new("version", "Print the CLI version")
         .args(Args::None)
@@ -1774,6 +1783,7 @@ pub fn root(first: Option<&str>) -> Cmd {
         ("threads", threads_cmd),
         ("invocations", invocations_cmd),
         ("mcp", crate::mcp::mcp_cmd),
+        ("tui", tui_cmd),
         ("version", version_cmd),
     ];
     let mut root = Cmd::new("interloom", "Interloom CLI — manage spaces, cases, notes, files and more")
