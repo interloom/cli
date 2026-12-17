@@ -36,7 +36,3 @@ jobs:
       - run: cargo test --locked
         timeout-minutes: 10
       - run: cargo build --locked --release
-      - name: Test CLI and MCP against a local API
-        if: runner.os == 'Linux'
-        timeout-minutes: 2
-        run: python3 tests/integration.py target/release/interloom

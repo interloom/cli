@@ -29,6 +29,12 @@ csv = "1.4.0"
 percent-encoding = "2.3.2"
 form_urlencoded = "1.2.3"
 
+[dev-dependencies]
+hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
+tempfile = "3"
+tokio = { version = "1", features = ["io-util", "macros", "process", "sync"] }
+tokio-stream = "0.1"
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

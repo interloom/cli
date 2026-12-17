@@ -770,9 +770,8 @@ cargo clippy --all-targets -- -D warnings
 INTERLOOM_VERSION=1.2.3 cargo build --release   # embed a version string
 ```
 
-Linux CI tests the CLI and MCP server against a local API. To run these tests
-after `cargo build`, use `python3 tests/integration.py target/debug/interloom`.
-The tests require no API key.
+`cargo test` runs the CLI and MCP integration tests against a local API on
+Linux, macOS and Windows. No API key is required.
 
 Releases run GoReleaser with `cargo zigbuild` on macOS for Linux amd64/arm64/arm,
 macOS arm64, and Windows amd64, then publish the same binaries to npm.
