@@ -1083,7 +1083,7 @@ fn run_mcp(ctx: &mut Ctx) -> Result<(), Error> {
     }
     let r = crate::config::resolve(&ctx.str("config-name"), &ctx.str("base-url"))?;
     let server = Server {
-        client: Arc::new(Client::new(&r.base_url, &r.api_key)),
+        client: Arc::new(Client::new(&r.base_url, &r.api_key)?),
         tools: tools().into(),
     };
     crate::sys::exit_on_interrupt();

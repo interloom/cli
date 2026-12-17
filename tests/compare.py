@@ -32,6 +32,11 @@ class API(BaseHTTPRequestHandler):
             data = json.loads(data)
         requests.append((self.command, self.path, self.headers.get('Authorization'),
                          self.headers.get('Idempotency-Key'), mime, data))
+        if self.path.startswith(('/307/', '/308/')):
+            self.send_response(int(self.path[1:4]))
+            self.send_header('Location', self.path[4:])
+            self.end_headers()
+            return
         code = 204 if self.command == 'DELETE' else status
         self.send_response(code)
         self.end_headers()
@@ -81,9 +86,9 @@ def compare(label, invoke):
     return results[0][0]
 
 
-def cli(args):
+def cli(args, **env):
     def run(i):
-        p = subprocess.run([bins[i], *args], env=envs[i], input=b'{"x":1}',
+        p = subprocess.run([bins[i], *args], env={**envs[i], **env}, input=b'{"x":1}',
                            capture_output=True, timeout=5)
         out = p.stdout
         if i == 0 and args == ['--help']:
@@ -161,6 +166,19 @@ for cmd in ['cases list', 'cases list --limit bad', 'cases list --bad', 'cases g
 for status in (400, 401, 403, 404, 409, 422, 500):
     cli(['cases', 'get', 'id'])
 status = 200
+
+for redirect in (307, 308):
+    for cmd in ['cases create --title x --idempotency-key retry', 'cases update z --title y', 'cases delete z']:
+        assert cli(cmd.split(), INTERLOOM_BASE_URL=f'{base}/{redirect}')[0] == 0
+        assert len(requests) == 2
+        first, second = requests
+        assert first[0] == second[0] and first[2:] == second[2:]
+
+assert cli(['cases', 'get', 'a'], HTTP_PROXY=base, HTTPS_PROXY='http://127.0.0.1:1',
+           INTERLOOM_BASE_URL='http://api.test', NO_PROXY='api.test:8080')[0] == 0
+assert requests[0][1] == 'http://api.test/api/v1/public/cases/a'
+assert cli(['cases', 'get', 'a'], HTTP_PROXY=base)[0] == 0
+assert requests[0][1] == '/api/v1/public/cases/a'
 
 for args in (['tui'], ['tui', '-c', 'dev']):
     p = subprocess.run([bins[1], *args], env=envs[1], capture_output=True, timeout=5)

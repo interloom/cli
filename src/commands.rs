@@ -2,7 +2,7 @@
 //! TUI). Help texts, flags and request shapes match the Go CLI.
 
 use crate::cli::{Args, Cmd, Ctx, Flag, Kind};
-use crate::client::{Body, Client};
+use crate::client::Client;
 use crate::config;
 use crate::error::Error;
 use crate::goutil::{Query, format_go_float, path_escape};
@@ -279,7 +279,7 @@ pub fn new_client(ctx: &Ctx) -> Result<Client, Error> {
         )));
     }
     let r = config::resolve(&config_name(ctx), &base_url_flag(ctx))?;
-    Ok(Client::new(&r.base_url, &r.api_key))
+    Client::new(&r.base_url, &r.api_key)
 }
 
 /// Go's `output.JSON`: pretty-prints raw JSON; prints invalid JSON verbatim.
@@ -1296,7 +1296,7 @@ pub fn transcribe(
         "POST",
         "/dictation/transcriptions",
         Some(&q),
-        Body::File(f),
+        Some(f.into()),
         &ct,
         &[],
     )
@@ -1599,7 +1599,7 @@ fn auth_cmd() -> Cmd {
             };
             let (host, base) = config::normalize(&input)?;
             let key = read_api_key(&base, &ctx.str("organization-slug"))?;
-            let c = Client::new(&base, &key);
+            let c = Client::new(&base, &key)?;
             let user = match c.get("users", "me") {
                 Ok(u) => u,
                 Err(e) if e.is_auth() => return Err(Error::msg(format!("authentication failed for {base}: invalid API key"))),
@@ -1623,7 +1623,7 @@ fn auth_cmd() -> Cmd {
         });
     let status = Cmd::new("status", "Verify the current credentials and show the authenticated user").args(Args::None).run(|ctx| {
         let r = config::resolve(&config_name(ctx), &base_url_flag(ctx))?;
-        let c = Client::new(&r.base_url, &r.api_key);
+        let c = Client::new(&r.base_url, &r.api_key)?;
         let user = c.get("users", "me")?;
         if !r.config_name.is_empty()
             && let Ok(mut cfg) = config::load_config(&r.config_name)

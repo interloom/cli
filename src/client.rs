@@ -4,44 +4,99 @@
 use crate::error::Error;
 use crate::goutil::{Query, path_escape};
 use crate::json;
+use reqwest::{Url, blocking};
 use std::io::Read;
-use std::sync::Arc;
+use std::net::IpAddr;
 use std::time::Duration;
-use ureq::http;
 
 const API_PREFIX: &str = "/api/v1/public";
 
 pub struct Client {
-    agent: ureq::Agent,
+    agent: blocking::Client,
     base_url: String,
     api_key: String,
 }
 
-fn agent() -> ureq::Agent {
-    // ring keeps the binary small and cross-compiles without cmake; it has no
-    // post-quantum key exchange, which Go 1.26 also offers only optionally.
+fn proxy_env(name: &str) -> Option<String> {
+    [name, &name.to_ascii_lowercase()]
+        .into_iter()
+        .find_map(|key| std::env::var(key).ok().filter(|s| !s.is_empty()))
+}
+
+fn bypass_proxy(url: &Url, exclusions: &str) -> bool {
+    let Some(host) = url.host_str() else {
+        return true;
+    };
+    let ip = host
+        .trim_matches(['[', ']'])
+        .parse::<IpAddr>()
+        .ok()
+        .map(|ip| ip.to_canonical());
+    if host == "localhost" || ip.is_some_and(|ip| ip.is_loopback()) {
+        return true;
+    }
+    exclusions.split(',').map(str::trim).any(|entry| {
+        if entry == "*" {
+            return true;
+        }
+        if let Some(ip) = ip
+            && let Ok(net) = entry.parse::<ipnet::IpNet>()
+        {
+            return net.contains(&ip);
+        }
+        let pattern = match entry.rsplit_once(':') {
+            Some((name, port)) if !name.contains(':') || name.ends_with(']') => {
+                if port.parse::<u16>().ok() != url.port_or_known_default() {
+                    return false;
+                }
+                name
+            }
+            _ => entry,
+        };
+        if let Some(ip) = ip {
+            return pattern
+                .trim_matches(['[', ']'])
+                .parse::<IpAddr>()
+                .is_ok_and(|p| p.to_canonical() == ip);
+        }
+        let domain = pattern
+            .strip_prefix("*.")
+            .or_else(|| pattern.strip_prefix('.'))
+            .unwrap_or(pattern);
+        !domain.is_empty()
+            && (host == pattern
+                || host
+                    .strip_suffix(domain)
+                    .is_some_and(|prefix| prefix.ends_with('.')))
+    })
+}
+
+fn agent() -> Result<blocking::Client, Error> {
+    let http = proxy_env("HTTP_PROXY");
+    let https = proxy_env("HTTPS_PROXY");
+    let all = proxy_env("ALL_PROXY");
+    let exclusions = proxy_env("NO_PROXY")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let proxy = reqwest::Proxy::custom(move |url| {
+        let proxy = if url.scheme() == "https" {
+            &https
+        } else {
+            &http
+        };
+        let target = proxy.as_ref().or(all.as_ref())?;
+        (!bypass_proxy(url, &exclusions)).then(|| target.clone())
+    });
+    // Keep the ring provider for the cross-compiled release targets.
     #[allow(deprecated)]
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let tls = ureq::tls::TlsConfig::builder()
-        .provider(ureq::tls::TlsProvider::Rustls)
-        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-        .unversioned_rustls_crypto_provider(provider)
-        .build();
-    ureq::Agent::config_builder()
-        .http_status_as_error(false)
-        // Go's http.Client: 30 s for the whole exchange, 10 redirects,
-        // credentials kept only on the same host.
-        .timeout_global(Some(Duration::from_secs(30)))
-        .max_redirects(10)
-        .redirect_auth_headers(ureq::config::RedirectAuthHeaders::SameHost)
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    blocking::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .referer(false)
         .user_agent("Go-http-client/1.1")
-        .accept_encoding("gzip")
-        // Go sends no Accept header unless the caller sets one.
-        .accept(ureq::config::AutoHeaderValue::None)
-        .proxy(ureq::Proxy::try_from_env())
-        .tls_config(tls)
+        .proxy(proxy)
         .build()
-        .new_agent()
+        .map_err(|e| Error::msg(e.to_string()))
 }
 
 /// Go capitalizes the method in transport errors (`Get "url": ...`).
@@ -258,10 +313,23 @@ fn rfc3339(secs: u64) -> String {
 }
 
 /// Approximates Go's `*url.Error` text for a transport failure.
-fn transport_error(method: &str, url: &str, e: ureq::Error) -> Error {
+fn transport_error(method: &str, url: &str, e: reqwest::Error) -> Error {
+    use std::error::Error as _;
     let hp = host_port(url);
-    let reason = match &e {
-        ureq::Error::Io(io) => match io.kind() {
+    let mut cause = e.source();
+    let mut io = None;
+    while let Some(err) = cause {
+        if let Some(inner) = err.downcast_ref::<std::io::Error>() {
+            io = Some(inner);
+        }
+        cause = err.source();
+    }
+    let reason = if e.is_timeout() {
+        "context deadline exceeded (Client.Timeout exceeded while awaiting headers)".into()
+    } else if e.is_redirect() {
+        "stopped after 10 redirects".into()
+    } else if let Some(io) = io {
+        match io.kind() {
             std::io::ErrorKind::ConnectionRefused => {
                 format!("dial tcp {hp}: connect: connection refused")
             }
@@ -275,29 +343,16 @@ fn transport_error(method: &str, url: &str, e: ureq::Error) -> Error {
                 tls_text(io.get_ref().unwrap().downcast_ref().unwrap(), &hp)
             }
             _ if io.to_string().starts_with("failed to lookup address") => {
-                return transport_error(method, url, ureq::Error::HostNotFound);
+                let host = hp
+                    .rsplit_once(':')
+                    .map_or(hp.as_str(), |(h, _)| h)
+                    .trim_matches(['[', ']']);
+                format!("dial tcp: lookup {host}{}: no such host", dns_server())
             }
             _ => crate::sys::io_error_text(io, None),
-        },
-        ureq::Error::HostNotFound => {
-            let host = hp
-                .rsplit_once(':')
-                .map_or(hp.as_str(), |(h, _)| h)
-                .trim_matches(['[', ']']);
-            format!("dial tcp: lookup {host}{}: no such host", dns_server())
         }
-        ureq::Error::Timeout(_) => {
-            "context deadline exceeded (Client.Timeout exceeded while awaiting headers)".into()
-        }
-        ureq::Error::Rustls(t) => tls_text(t, &hp),
-        ureq::Error::TooManyRedirects => "stopped after 10 redirects".into(),
-        ureq::Error::BadUri(_) => {
-            return Error::msg(format!(
-                "parse {}: invalid URI",
-                json::go_quote(url.as_bytes())
-            ));
-        }
-        other => other.to_string(),
+    } else {
+        e.without_url().to_string()
     };
     Error::msg(format!(
         "{} {}: {reason}",
@@ -306,19 +361,13 @@ fn transport_error(method: &str, url: &str, e: ureq::Error) -> Error {
     ))
 }
 
-pub enum Body<'a> {
-    None,
-    Bytes(&'a [u8]),
-    File(std::fs::File),
-}
-
 impl Client {
-    pub fn new(base_url: &str, api_key: &str) -> Client {
-        Client {
-            agent: agent(),
+    pub fn new(base_url: &str, api_key: &str) -> Result<Client, Error> {
+        Ok(Client {
+            agent: agent()?,
             base_url: base_url.trim_end_matches('/').to_string(),
             api_key: api_key.to_string(),
-        }
+        })
     }
 
     fn url(&self, path: &str, query: Option<&Query>) -> String {
@@ -335,16 +384,18 @@ impl Client {
         method: &str,
         path: &str,
         query: Option<&Query>,
-        body: Body,
+        body: Option<blocking::Body>,
         content_type: &str,
         headers: &[(&str, &str)],
     ) -> Result<Vec<u8>, Error> {
         let url = self.url(path, query);
         check_url(method, &url)?;
-        let mut b = http::Request::builder()
-            .method(method)
-            .uri(&url)
-            .header("Authorization", format!("Bearer {}", self.api_key))
+        let verb = reqwest::Method::from_bytes(method.as_bytes())
+            .map_err(|e| Error::msg(e.to_string()))?;
+        let mut b = self
+            .agent
+            .request(verb, &url)
+            .bearer_auth(&self.api_key)
             .header("Accept", "application/json");
         if !content_type.is_empty() {
             b = b.header("Content-Type", content_type);
@@ -352,22 +403,13 @@ impl Client {
         for (k, v) in headers {
             b = b.header(*k, *v);
         }
-        let bad =
-            |e: http::Error| Error::msg(format!("net/http: invalid header field value for {e}"));
-        let resp = match body {
-            Body::None => self.agent.run(b.body(()).map_err(bad)?),
-            Body::Bytes(bytes) => self.agent.run(b.body(bytes).map_err(bad)?),
-            Body::File(f) => self
-                .agent
-                .run(b.body(ureq::SendBody::from_owned_reader(f)).map_err(bad)?),
-        };
-        let mut resp = resp.map_err(|e| transport_error(method, &url, e))?;
+        if let Some(body) = body {
+            b = b.body(body);
+        }
+        let mut resp = b.send().map_err(|e| transport_error(method, &url, e))?;
         let status = resp.status().as_u16();
-        let raw = resp
-            .body_mut()
-            .with_config()
-            .read_to_vec()
-            .map_err(|e| Error::msg(e.to_string()))?;
+        let mut raw = Vec::new();
+        resp.read_to_end(&mut raw)?;
         if (200..300).contains(&status) {
             Ok(raw)
         } else {
@@ -376,7 +418,7 @@ impl Client {
     }
 
     pub fn list(&self, resource: &str, q: Option<&Query>) -> Result<Vec<u8>, Error> {
-        self.request("GET", &format!("/{resource}"), q, Body::None, "", &[])
+        self.request("GET", &format!("/{resource}"), q, None, "", &[])
     }
 
     /// Follows `next_cursor` and returns `{"data":[...]}`.
@@ -433,7 +475,7 @@ impl Client {
             "GET",
             &format!("/{resource}/{}", path_escape(id)),
             None,
-            Body::None,
+            None,
             "",
             &[],
         )
@@ -449,7 +491,7 @@ impl Client {
             "POST",
             &format!("/{resource}"),
             None,
-            Body::Bytes(body),
+            Some(body.to_vec().into()),
             "application/json",
             h,
         )
@@ -463,7 +505,14 @@ impl Client {
         h: &[(&str, &str)],
     ) -> Result<Vec<u8>, Error> {
         let p = format!("/{resource}/{}", path_escape(id));
-        self.request("PATCH", &p, None, Body::Bytes(body), "application/json", h)
+        self.request(
+            "PATCH",
+            &p,
+            None,
+            Some(body.to_vec().into()),
+            "application/json",
+            h,
+        )
     }
 
     pub fn replace(
@@ -476,7 +525,7 @@ impl Client {
             "PUT",
             &format!("/{resource}"),
             None,
-            Body::Bytes(body),
+            Some(body.to_vec().into()),
             "application/json",
             h,
         )
@@ -487,7 +536,7 @@ impl Client {
             "DELETE",
             &format!("/{resource}/{}", path_escape(id)),
             None,
-            Body::None,
+            None,
             "",
             h,
         )
@@ -534,7 +583,7 @@ impl Client {
             "POST",
             &format!("/{resource}"),
             None,
-            Body::Bytes(&body),
+            Some(body.into()),
             &ct,
             &[],
         )
@@ -543,17 +592,12 @@ impl Client {
     /// Streams a signed URL to `w` without the API key.
     pub fn fetch_to(&self, url: &str, w: &mut dyn std::io::Write) -> Result<(), Error> {
         check_url("GET", url)?;
-        let req = http::Request::builder()
-            .method("GET")
-            .uri(url)
-            .body(())
-            .map_err(|e| Error::msg(e.to_string()))?;
-        let resp = self
+        let mut reader = self
             .agent
-            .run(req)
+            .get(url)
+            .send()
             .map_err(|e| transport_error("GET", url, e))?;
-        let status = resp.status().as_u16();
-        let mut reader = resp.into_body().into_with_config().reader();
+        let status = reader.status().as_u16();
         if !(200..300).contains(&status) {
             let mut b = Vec::new();
             let _ = reader.read_to_end(&mut b);
@@ -584,4 +628,31 @@ fn type_error(v: &[u8], go_type: &str, field: &str) -> String {
     format!(
         "decoding page: json: cannot unmarshal {kind} into Go struct field .{field} of type {go_type}"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn proxy_exclusions_match_the_destination() {
+        for (url, exclusions, expected) in [
+            ("http://localhost:8080", "", true),
+            ("http://127.0.0.2", "", true),
+            ("http://[::1]", "", true),
+            ("https://api.test", "other.test, api.test:443", true),
+            ("https://api.test:8443", "api.test:443", false),
+            ("https://notapi.test", "api.test", false),
+            ("https://sub.api.test", "*.api.test", true),
+            ("https://api.test", ".api.test", false),
+            ("http://192.0.2.5", "192.0.2.0/24", true),
+            ("http://[2001:db8::1]:9000", "[2001:db8::1]:9000", true),
+        ] {
+            assert_eq!(
+                bypass_proxy(&Url::parse(url).unwrap(), exclusions),
+                expected,
+                "{url} {exclusions}"
+            );
+        }
+    }
 }
