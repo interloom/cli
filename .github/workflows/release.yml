@@ -11,14 +11,20 @@ permissions:
 
 jobs:
   goreleaser:
-    runs-on: ubuntu-latest
+    # cargo zigbuild cross-compiles every target from macOS; only macOS has the
+    # SDK that the darwin build links (Security framework).
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
-          go-version-file: go.mod
+          version: 0.17.1
+      - name: Install cargo-zigbuild
+        run: |
+          rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl arm-unknown-linux-musleabihf aarch64-apple-darwin x86_64-pc-windows-gnu
+          cargo install --locked cargo-zigbuild@0.25.0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
@@ -34,6 +40,20 @@ jobs:
 
       - name: Publish to npm
         run: |
+          # Rust dist folders are named by target triple; npm-binary-releaser
+          # finds platforms by <os>_<arch> names, so stage one folder per
+          # binary under the GOOS/GOARCH names goreleaser recorded.
           mkdir -p npm-dist
-          cp -r dist/interloom_*/ npm-dist/
+          jq -r '.[] | select(.type == "Binary") | "\(.goos)_\(.goarch) \(.path)"' dist/artifacts.json |
+            while read -r platform bin; do
+              mkdir -p "npm-dist/interloom_${platform}"
+              cp "$bin" "npm-dist/interloom_${platform}/"
+            done
+          (cd dist && shasum -a 256 -c checksums.txt)
+          for platform in linux_amd64 linux_arm linux_arm64 darwin_arm64; do
+            test -x "npm-dist/interloom_${platform}/interloom"
+            test -s "dist/interloom_${GITHUB_REF_NAME}_${platform}.tar.gz"
+          done
+          test -s npm-dist/interloom_windows_amd64/interloom.exe
+          test -s "dist/interloom_${GITHUB_REF_NAME}_windows_amd64.zip"
           npx --yes npm-binary-releaser@1.11.1 --publish --package-version "${GITHUB_REF_NAME#v}"

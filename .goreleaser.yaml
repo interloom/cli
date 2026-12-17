@@ -4,23 +4,30 @@ project_name: interloom
 
 builds:
   - id: interloom
+    builder: rust
     binary: interloom
-    main: .
+    # cargo zigbuild cross-compiles every target from one macOS runner; the
+    # darwin build needs the macOS SDK for the Security framework.
+    flags:
+      - --release
+      - --locked
     env:
-      - CGO_ENABLED=0
+      - INTERLOOM_VERSION={{ .Version }}
     targets:
-      - linux_amd64
-      - linux_arm64
-      - darwin_arm64
-      - linux_arm
-      - windows_amd64
-    ldflags:
-      - -s -w -X github.com/interloom/cli/cmd.version={{.Version}}
+      # musl gives static Linux binaries, like the former CGO_ENABLED=0 build.
+      - x86_64-unknown-linux-musl
+      - aarch64-unknown-linux-musl
+      - aarch64-apple-darwin
+      # ARMv6 hard-float, which matches GOARM=6, goreleaser's linux_arm default.
+      - arm-unknown-linux-musleabihf
+      - x86_64-pc-windows-gnu
 
 archives:
   # Only tar.gz/zip archives are uploaded to the GitHub release. The raw build
   # binaries (dist/<name>_<target>/) are staged separately for the npm publish
-  # (see release.yml) and are intentionally not uploaded here.
+  # (see release.yml) and are intentionally not uploaded here. Os and Arch are
+  # the GOOS/GOARCH names goreleaser derives from each Rust target, so archive
+  # names do not change.
   - formats: [tar.gz]
     name_template: "{{ .ProjectName }}_v{{ .Version }}_{{ .Os }}_{{ .Arch }}"
     format_overrides:

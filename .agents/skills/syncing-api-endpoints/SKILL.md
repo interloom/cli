@@ -5,23 +5,24 @@ description: "Regenerates the Interloom API schema and extends the CLI to cover 
 
 # Syncing API endpoints
 
-Pull the latest OpenAPI spec, regenerate the typed models, then wire any
-updated or newly added endpoints into the CLI command tree.
+Pull the latest OpenAPI spec and wire updated or new endpoints into the CLI command tree.
 
 ## How the codebase fits together
 
-- `scripts/generate.sh` fetches the spec, downconverts 3.1→3.0, and regenerates
-  models. It overwrites two tracked files: `internal/api/openapi.json` (the
-  spec) and `internal/api/api.gen.go` (typed models, `DO NOT EDIT`).
-- `cmd/root.go` `newRootCmd()` is the single place resources are registered. A
-  resource is one `newResourceCmd(resource{...})` call.
-- `cmd/resource.go` generates the uniform verbs `list/get/create/update/delete`
-  from a `resource` struct. You rarely touch this file.
-- `internal/client/client.go` is resource-agnostic transport (one path shape
-  drives every resource). Only touch it for a genuinely new transport shape
-  (e.g. another multipart upload or signed-URL download).
-- Special, non-uniform endpoints live in their own file: `cmd/files.go`
-  (`upload`/`download`), `cmd/users.go` (read-only + `me`).
+- `scripts/generate.sh` fetches the spec into the tracked `api/openapi.json`.
+  Nothing is generated from it; the CLI passes JSON through raw.
+- `src/commands.rs` holds the command tree. `root()` registers every top-level
+  command, and `api_resources()` is the resource catalog: one `Resource {...}`
+  per standard REST resource. `resource_cmd()` builds the uniform verbs
+  `list/get/create/update/delete` from it. You rarely touch those builders.
+- `src/mcp.rs` `tools()` derives the MCP tools from the same catalog, plus
+  hand-written tools for special endpoints.
+- `src/client.rs` is resource-agnostic transport (one path shape drives every
+  resource). Only touch it for a genuinely new transport shape.
+- Special, non-uniform endpoints have their own builder in `src/commands.rs`:
+  `files_cmd()` (`upload`/`download`), `users_cmd()` (read-only + `me`).
+- `src/cli.rs` reproduces cobra/pflag behavior and help layout byte for byte.
+  Do not change it to add a command.
 - `README.md` documents the resources, their list filters, and any special
   verbs — keep it in sync.
 
@@ -42,66 +43,63 @@ Compare the committed spec against the freshly generated one so you see exactly
 which paths and query params changed:
 
 ```sh
-git show HEAD:internal/api/openapi.json \
+git show HEAD:api/openapi.json \
   | node .agents/skills/syncing-api-endpoints/scripts/list-endpoints.js - > /tmp/before.txt
-node .agents/skills/syncing-api-endpoints/scripts/list-endpoints.js internal/api/openapi.json > /tmp/after.txt
+node .agents/skills/syncing-api-endpoints/scripts/list-endpoints.js api/openapi.json > /tmp/after.txt
 diff /tmp/before.txt /tmp/after.txt
 ```
 
-Also skim `git diff internal/api/openapi.json` for changed request/response
+Also skim `git diff api/openapi.json` for changed request/response
 shapes on existing endpoints (the CLI passes JSON through raw, so most body
 changes need no code — but they may need a README or filter update).
 
 ### 3. Map each change to the CLI
 
 A standard REST resource exposes a collection path (`/foo`) and an item path
-(`/foo/{foo_id}`). Register it once in `newRootCmd()`:
+(`/foo/{foo_id}`). Add it once to `api_resources()` and register it in
+`root()` with `.sub(resource_cmd(&api_resource("foo")))`:
 
-```go
-newResourceCmd(resource{name: "foo", singular: "foo", filters: []filter{...}}),
+```rust
+Resource { filters: vec![...], fields: vec![...], ..r("foo", "foo") },
 ```
 
-Set the `resource` flags from the spec:
+Set the `Resource` fields from the spec:
 
-| Spec observation                              | resource field      |
-| --------------------------------------------- | ------------------- |
-| Only `GET` (collection + item), no write verbs | `readOnly: true`    |
-| Collection has no `POST`                       | `noCreate: true`    |
-| Item has no `DELETE`                           | `noDelete: true`    |
-| Collection `GET` query params (excl. paging)   | `filters: []filter` |
-| Create/update request-body properties          | `fields: []field`   |
+| Spec observation                               | Resource field          |
+| ---------------------------------------------- | ----------------------- |
+| Only `GET` (collection + item), no write verbs | `read_only: true`       |
+| Collection has no `POST`                       | `no_create: true`       |
+| Item has no `DELETE`                           | `no_delete: true`       |
+| Collection `GET` query params (excl. paging)   | `filters: vec![...]`    |
+| Create/update request-body properties          | `fields: vec![...]`     |
 
 List filters come from the collection `GET` query parameters, **excluding**
-`limit` and `cursor` — those are built in by `listCmd`. Reuse the shared filter
-vars in `cmd/resource.go` when the names match (`filterSpaceID`, `filterCaseID`,
-`filterSort`, `filterDirection`); declare inline `filter{"name", "usage"}` for
-anything new, e.g. `{"parent_case_id", "filter by parent Case ID"}`.
+`limit` and `cursor`, which `list_cmd` adds. Reuse `F_SPACE_ID`, `F_CASE_ID`,
+`F_SORT`, and `F_DIRECTION` when the names match; declare others with
+`fl("parent_case_id", "filter by parent Case ID")`.
 
 Body fields come from the `Create*Request`/`Update*Request` schemas. Each scalar
-or string-array property becomes a `field{name, usage, onCreate, onUpdate,
-required, multi}` — `name` is the snake_case JSON key, the flag is kebab-case.
-Set `required: true` for properties the create schema lists as required
-(enforced only when the body is built from flags), `multi: true` for arrays
-(emitted as a JSON array), and `onCreate`/`onUpdate` to match where the property
-exists. Reuse the shared `fieldSpaceID`, `fieldCaseID`, `fieldTags` vars and the
-`key*` name constants when they match. Skip nested-object properties (e.g. a
-procedure's `stages`) — those stay raw-JSON-only via `--data`/`--file`. Values
-pass through as raw JSON, so UUID/timestamp validation is left to the API.
+or string-array property becomes `fd(name, usage)`; `name` is the snake_case
+JSON key and the flag is kebab-case. Chain `.req()` for properties the create
+schema requires (enforced only when the body is built from flags), `.multi()`
+for arrays, `.boolean()` for booleans, and `.create_only()`/`.update_only()` to
+match where the property exists. Skip nested-object properties; those stay
+raw-JSON-only via `--data`/`--file`.
 
-Current examples to copy from `newRootCmd()`:
+Current examples in `api_resources()` and `root()`:
 
-- `agents` → `noDelete: true` (no `DELETE` on the item).
-- `users` → `readOnly: true` plus the `me` subcommand in `cmd/users.go`.
-- `files` → `noCreate: true` plus `upload`/`download` in `cmd/files.go`.
+- `agents` → `no_delete: true`.
+- `users` → `read_only: true` plus `me` in `users_cmd()`.
+- `files` → `no_create: true` plus `upload`/`download` in `files_cmd()`.
 
 ### 4. Non-uniform endpoints
 
 If a new path is not a plain collection/item pair — a sub-resource
 (`/foo/{id}/bar`), an action (`/foo/{id}:run`), or anything multipart/binary —
-don't force it through `resource`. Add a dedicated `cmd/<resource>.go`
-modeled on `cmd/files.go`, build the subcommands with `cobra`, call the
-`client` (extend it only if no existing method fits), and `printResult(raw)`.
-Register it from `newRootCmd()`.
+don't force it through `resource_cmd`. Add a dedicated `<name>_cmd()` builder
+in `src/commands.rs` modeled on `files_cmd()`, call the `Client` (extend it
+only if no existing method fits), and `print_result(&raw)`. Register it in
+`root()`. Add a matching MCP tool in `src/mcp.rs` when agents need it.
 
 ### 5. Update the README
 
@@ -113,16 +111,17 @@ sections like Files/Users).
 ### 6. Verify
 
 ```sh
-go build ./...
-go test ./...
-go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 run ./...
+cargo build
+cargo test
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
 ```
 
 Then spot-check a new command's help. Perform live calls only through the
 credential-isolated dev workflow in step 7.
 
 ```sh
-go run . <resource> --help
+cargo run -q -- <resource> --help
 ```
 
 ### 7. Smoke-test against dev
@@ -147,7 +146,7 @@ test -n "${DEV_INTERLOOM_API_KEY:-}"
 run_dev() {
   INTERLOOM_API_KEY="$DEV_INTERLOOM_API_KEY" \
     INTERLOOM_BASE_URL=https://dev.interloom.com \
-    go run . "$@"
+    cargo run -q -- "$@"
 }
 
 secrets_json=$(run_dev secrets list --limit 1)
@@ -202,8 +201,7 @@ secret metadata, or other organization data.
 
 ## Conventions to preserve
 
-- Output is JSON on stdout; pass API responses through raw via `printResult`.
-- Never edit `internal/api/api.gen.go` by hand.
-- Don't add flags for the API key (see the auth rules in `cmd/auth.go`).
-- Keep `client` resource-agnostic; prefer the generic methods over per-resource
+- Output is JSON on stdout; pass API responses through raw via `print_result`.
+- Don't add flags for the API key (see the auth rules in `auth_cmd()`).
+- Keep `Client` resource-agnostic; prefer the generic methods over per-resource
   ones.

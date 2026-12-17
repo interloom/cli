@@ -1,3 +1,4 @@
-- Run `golangci-lint run ./...` (v2.15.0, matches CI) after Go changes and fix all issues.
-- Ensure `go build ./...` and `go test ./...` pass.
+- Run `cargo fmt` and `cargo clippy --all-targets -- -D warnings` (toolchain pinned in rust-toolchain.toml, matches CI) after Rust changes and fix all issues.
+- Ensure `cargo build` and `cargo test` pass.
+- Output bytes, flag parsing, help text, and error texts mirror the former Go/cobra CLI; customer scripts depend on them. Do not change them unless asked.
 - Use Conventional Commits for commit messages (`feat:`, `fix:`, `chore:`, etc.).

@@ -12,11 +12,15 @@ from scripts and agents.
 # npm (installs the right prebuilt binary for your platform)
 npm i -g @interloom/cli
 
-# or with Go
-go install github.com/interloom/cli@latest
+# or from source with Cargo
+cargo install --locked --git https://github.com/interloom/cli
 ```
 
 Or grab a prebuilt binary from the [releases](https://github.com/interloom/cli/releases).
+
+Existing configs work without migration. The Rust CLI does not include `tui`.
+If your setup script uses `go install github.com/interloom/cli@latest`, replace
+that step with the npm or Cargo command above before you upgrade.
 
 ## Authentication
 
@@ -737,12 +741,25 @@ interloom version
 
 ## Development
 
+The CLI is a single Rust binary (`src/`). The toolchain is pinned in
+`rust-toolchain.toml`.
+
 ```sh
-./scripts/generate.sh     # pull the latest OpenAPI spec and regenerate models
-go build ./...
-go test ./...
-go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 run ./...
+./scripts/generate.sh     # pull the latest OpenAPI spec into api/openapi.json
+cargo build
+cargo test
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+INTERLOOM_VERSION=1.2.3 cargo build --release   # embed a version string
 ```
+
+Linux CI compares the Rust CLI with the last Go implementation against a local
+test API. To repeat the check, build both binaries with the same version and run
+`python3 tests/compare.py <go-binary> <rust-binary>`. The test reads commands
+and MCP schemas from the Go binary. It needs no API key.
+
+Releases run GoReleaser with `cargo zigbuild` on macOS for Linux amd64/arm64/arm,
+macOS arm64, and Windows amd64, then publish the same binaries to npm.
 
 ## License
 

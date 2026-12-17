@@ -1,112 +1,20 @@
 #!/usr/bin/env bash
-# Install the Go toolchain from go.mod and the golangci-lint version CI uses.
-#
-# Assumes an apt-based Linux image with basic utilities available. Go is
-# installed from go.dev because distro packages often lag behind the latest
-# stable release.
-
+# Install rustup and the toolchain pinned in rust-toolchain.toml (with clippy
+# and rustfmt), matching CI.
 set -euo pipefail
 
-GO_INSTALL_DIR="${GO_INSTALL_DIR:-/usr/local/go}"
-GO_BIN_DIR="${GO_BIN_DIR:-/usr/local/bin}"
-# Keep in sync with .github/workflows/ci.yml.
-GOLANGCI_LINT_VERSION="${GOLANGCI_LINT_VERSION:-v2.15.0}"
+repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-need() {
-	command -v "$1" >/dev/null 2>&1 || {
-		echo "missing required command: $1" >&2
+if ! command -v rustup >/dev/null 2>&1 && [[ ! -x "$HOME/.cargo/bin/rustup" ]]; then
+	command -v curl >/dev/null 2>&1 || {
+		echo "missing required command: curl" >&2
 		exit 1
 	}
-}
-
-[[ "$(uname -s)" == "Linux" ]] || {
-	echo ".agents/setup only supports Linux" >&2
-	exit 1
-}
-
-need curl
-need tar
-need sha256sum
-
-sudo_cmd=()
-if [[ "$(id -u)" -ne 0 ]]; then
-	need sudo
-	sudo_cmd=(sudo)
+	curl --compressed --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
 fi
+export PATH="$HOME/.cargo/bin:$PATH"
 
-case "$GO_INSTALL_DIR" in
-	"" | "/" | "/usr" | "/usr/local")
-		echo "refusing unsafe GO_INSTALL_DIR: $GO_INSTALL_DIR" >&2
-		exit 1
-		;;
-esac
-
-case "$(uname -m)" in
-	x86_64 | amd64) go_arch="amd64" ;;
-	aarch64 | arm64) go_arch="arm64" ;;
-	*)
-		echo "unsupported CPU architecture: $(uname -m)" >&2
-		exit 1
-		;;
-esac
-
-repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-if [[ -n "${GO_VERSION:-}" ]]; then
-	version="$GO_VERSION"
-else
-	# Match CI, which reads the Go version from go.mod.
-	version="go$(awk '$1 == "go" { print $2; exit }' "$repo_dir/go.mod")"
-fi
-archive="${version}.linux-${go_arch}.tar.gz"
-download_url="https://go.dev/dl/${archive}"
-
-install_golangci_lint() {
-	if [[ -x "$GO_BIN_DIR/golangci-lint" ]] && "$GO_BIN_DIR/golangci-lint" version 2>/dev/null | grep -q "version ${GOLANGCI_LINT_VERSION#v} "; then
-		echo "golangci-lint ${GOLANGCI_LINT_VERSION} is already installed"
-		return
-	fi
-	echo "Installing golangci-lint ${GOLANGCI_LINT_VERSION} to ${GO_BIN_DIR}"
-	curl -fsSL "https://raw.githubusercontent.com/golangci/golangci-lint/${GOLANGCI_LINT_VERSION}/install.sh" |
-		"${sudo_cmd[@]}" sh -s -- -b "$GO_BIN_DIR" "$GOLANGCI_LINT_VERSION"
-}
-
-if [[ -x "$GO_INSTALL_DIR/bin/go" ]] && [[ "$($GO_INSTALL_DIR/bin/go env GOVERSION)" == "$version" ]]; then
-	echo "${version} is already installed at ${GO_INSTALL_DIR}"
-	install_golangci_lint
-	exit 0
-fi
-
-tmp_dir="$(mktemp -d)"
-trap 'rm -rf "$tmp_dir"' EXIT
-
-echo "Downloading ${download_url}"
-curl -fL --retry 3 -o "$tmp_dir/$archive" "$download_url"
-
-downloads_json="$(curl -fsSL 'https://go.dev/dl/?mode=json&include=all')"
-checksum="$(awk -v target="$archive" '
-$0 ~ "\"filename\"[[:space:]]*:[[:space:]]*\"" target "\"" { found = 1 }
-found && /"sha256"[[:space:]]*:/ {
-  line = $0
-  sub(/.*"sha256"[[:space:]]*:[[:space:]]*"/, "", line)
-  sub(/".*/, "", line)
-  print line
-  exit
-}
-' <<<"$downloads_json")"
-
-[[ -n "$checksum" ]] || {
-	echo "could not find checksum for $archive" >&2
-	exit 1
-}
-
-printf '%s  %s\n' "$checksum" "$tmp_dir/$archive" | sha256sum -c -
-
-echo "Installing ${version} to ${GO_INSTALL_DIR}"
-"${sudo_cmd[@]}" rm -rf "$GO_INSTALL_DIR"
-"${sudo_cmd[@]}" mkdir -p "$GO_INSTALL_DIR" "$GO_BIN_DIR"
-"${sudo_cmd[@]}" tar -C "$GO_INSTALL_DIR" --strip-components=1 -xzf "$tmp_dir/$archive"
-"${sudo_cmd[@]}" ln -sf "$GO_INSTALL_DIR/bin/go" "$GO_BIN_DIR/go"
-"${sudo_cmd[@]}" ln -sf "$GO_INSTALL_DIR/bin/gofmt" "$GO_BIN_DIR/gofmt"
-
-"$GO_BIN_DIR/go" version
-install_golangci_lint
+# rustup installs the channel and components named in rust-toolchain.toml.
+cd "$repo_dir"
+rustup toolchain install
+cargo fetch --locked
