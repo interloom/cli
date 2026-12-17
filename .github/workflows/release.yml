@@ -59,6 +59,7 @@ jobs:
         env:
           CC_arm_unknown_linux_musleabihf: arm-linux-gnueabihf-gcc
           CARGO_TARGET_ARM_UNKNOWN_LINUX_MUSLEABIHF_LINKER: rust-lld
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
         run: |
           export INTERLOOM_VERSION="${RELEASE_TAG#v}"
           cargo build --locked --release --target ${{ matrix.target }}
@@ -99,8 +100,11 @@ jobs:
       - name: Generate release notes
         shell: bash
         run: |
-          previous=$(git describe --tags --abbrev=0 --match 'v[0-9]*' HEAD^)
-          git log --reverse --format=%s "$previous..HEAD" | awk '
+          range=HEAD
+          if previous=$(git describe --tags --abbrev=0 --match 'v[0-9]*' HEAD^ 2>/dev/null); then
+            range="$previous..HEAD"
+          fi
+          git log --reverse --format=%s "$range" | awk '
             /^(docs|test|chore|ci):/ { next }
             /^feat(\(.+\))?!?:/ { features = features "* " $0 "\n"; next }
             /^fix(\(.+\))?!?:/ { fixes = fixes "* " $0 "\n"; next }
