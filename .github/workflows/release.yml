@@ -4,56 +4,156 @@ on:
   push:
     tags:
       - "v*"
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - .npm-binary-releaser.yaml
+
+env:
+  RELEASE_TAG: ${{ github.event_name == 'pull_request' && 'v0.0.0-dry-run' || github.ref_name }}
 
 permissions:
-  contents: write
-  id-token: write # OIDC token for npm trusted publishing
+  contents: read
 
 jobs:
-  goreleaser:
-    # cargo zigbuild cross-compiles every target from macOS; only macOS has the
-    # SDK that the darwin build links (Security framework).
-    runs-on: macos-15
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux_amd64
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+          - platform: linux_arm64
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+          - platform: linux_arm
+            os: ubuntu-latest
+            target: arm-unknown-linux-musleabihf
+          - platform: darwin_arm64
+            os: macos-15
+            target: aarch64-apple-darwin
+          - platform: windows_amd64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup target add ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.target }}
+      - name: Install Linux build tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          if [[ '${{ matrix.platform }}' == linux_arm ]]; then
+            sudo apt-get install -y gcc-arm-linux-gnueabihf libc6-dev-armhf-cross qemu-user
+          else
+            sudo apt-get install -y musl-tools
+          fi
+      - name: Build and check version
+        env:
+          CC_arm_unknown_linux_musleabihf: arm-linux-gnueabihf-gcc
+          CARGO_TARGET_ARM_UNKNOWN_LINUX_MUSLEABIHF_LINKER: rust-lld
+        run: |
+          export INTERLOOM_VERSION="${RELEASE_TAG#v}"
+          cargo build --locked --release --target ${{ matrix.target }}
+          cd target/${{ matrix.target }}/release
+          if [[ '${{ matrix.platform }}' == linux_arm ]]; then
+            qemu-arm ./interloom version
+          else
+            ./interloom version
+          fi | jq -e --arg version "$INTERLOOM_VERSION" '.version == $version'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: interloom_${{ matrix.platform }}
+          path: target/${{ matrix.target }}/release/interloom${{ runner.os == 'Windows' && '.exe' || '' }}
+          if-no-files-found: error
+
+  package:
+    needs: build
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          version: 0.17.1
-      - name: Install cargo-zigbuild
+          pattern: interloom_*
+          path: npm-dist
+      - name: Package binaries
+        shell: bash
         run: |
-          rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl arm-unknown-linux-musleabihf aarch64-apple-darwin x86_64-pc-windows-gnu
-          cargo install --locked cargo-zigbuild@0.25.0
+          mkdir dist
+          for platform in linux_amd64 linux_arm linux_arm64 darwin_arm64; do
+            dir="npm-dist/interloom_${platform}"
+            chmod +x "$dir/interloom"
+            tar -czf "dist/interloom_${RELEASE_TAG}_${platform}.tar.gz" LICENSE README.md -C "$dir" interloom
+          done
+          zip -j -MM "dist/interloom_${RELEASE_TAG}_windows_amd64.zip" LICENSE README.md npm-dist/interloom_windows_amd64/interloom.exe
+          (cd dist && sha256sum *.tar.gz *.zip > checksums.txt && sha256sum -c checksums.txt)
+      - name: Generate release notes
+        shell: bash
+        run: |
+          previous=$(git describe --tags --abbrev=0 --match 'v[0-9]*' HEAD^)
+          git log --reverse --format=%s "$previous..HEAD" | awk '
+            /^(docs|test|chore|ci):/ { next }
+            /^feat(\(.+\))?!?:/ { features = features "* " $0 "\n"; next }
+            /^fix(\(.+\))?!?:/ { fixes = fixes "* " $0 "\n"; next }
+            { others = others "* " $0 "\n" }
+            END {
+              print "## Changelog"
+              if (features) printf "### Features\n%s", features
+              if (fixes) printf "### Bug fixes\n%s", fixes
+              if (others) printf "### Others\n%s", others
+            }' > notes.md
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - name: Test npm packages without publishing
+        shell: bash
+        run: |
+          npx --yes npm-binary-releaser@1.11.1 --package-version "${RELEASE_TAG#v}"
+          for dir in generated-packages/*; do
+            (cd "$dir" && npm pack --silent)
+          done
+          npm install --prefix smoke --offline generated-packages/cli/*.tgz generated-packages/cli-linux-x64/*.tgz
+          smoke/node_modules/.bin/interloom version | jq -e --arg version "${RELEASE_TAG#v}" '.version == $version'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: |
+            dist
+            notes.md
+            npm-dist
+
+  publish:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write # OIDC token for npm trusted publishing
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
           package-manager-cache: false
-      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
-        with:
-          distribution: goreleaser
-          version: "~> v2"
-          args: release --clean
+      - name: Create GitHub release
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release create "$RELEASE_TAG" --verify-tag --title "$RELEASE_TAG" --notes-file notes.md dist/*
       - name: Publish to npm
         run: |
-          # Rust dist folders are named by target triple; npm-binary-releaser
-          # finds platforms by <os>_<arch> names, so stage one folder per
-          # binary using the platform names from GoReleaser.
-          mkdir -p npm-dist
-          jq -r '.[] | select(.type == "Binary") | "\(.goos)_\(.goarch) \(.path)"' dist/artifacts.json |
-            while read -r platform bin; do
-              mkdir -p "npm-dist/interloom_${platform}"
-              cp "$bin" "npm-dist/interloom_${platform}/"
-            done
-          (cd dist && shasum -a 256 -c checksums.txt)
-          for platform in linux_amd64 linux_arm linux_arm64 darwin_arm64; do
-            test -x "npm-dist/interloom_${platform}/interloom"
-            test -s "dist/interloom_${GITHUB_REF_NAME}_${platform}.tar.gz"
-          done
-          test -s npm-dist/interloom_windows_amd64/interloom.exe
-          test -s "dist/interloom_${GITHUB_REF_NAME}_windows_amd64.zip"
-          npx --yes npm-binary-releaser@1.11.1 --publish --package-version "${GITHUB_REF_NAME#v}"
+          chmod +x npm-dist/*/interloom
+          npx --yes npm-binary-releaser@1.11.1 --publish --package-version "${RELEASE_TAG#v}"
