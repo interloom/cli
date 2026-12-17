@@ -581,14 +581,12 @@ fn get_sub(
     })
 }
 
-const EXPECTATIONS_FEATURE_HELP: &str = "Case and procedure targets require the pro-2194-allow-creating-expectations-for-an-entire feature flag.";
+const EXPECTATIONS_FEATURE_HELP: &str = "Adding or changing an llm_judge (Model) check requires the pro-2197-llm-as-a-judge-expectations feature flag; saved identical checks are kept.";
 const EXPECTATIONS_GRADING_HELP: &str =
     "Returns 409 expectations_being_graded during grading; try again shortly.";
 
 pub fn expectations_help() -> String {
-    format!(
-        "Read the directly attached root suite and ordered checks; does not evaluate or combine stage expectations. Returns 404 when no accessible suite exists. {EXPECTATIONS_FEATURE_HELP}"
-    )
+    "Read the directly attached root suite and ordered checks; does not evaluate or combine stage expectations. Returns 404 when no accessible suite exists.".to_string()
 }
 pub fn set_expectations_help() -> String {
     format!(
@@ -597,7 +595,7 @@ pub fn set_expectations_help() -> String {
 }
 pub fn delete_expectations_help() -> String {
     format!(
-        "Delete a stage, procedure-stage, case, or procedure root suite and its owned checks by suite ID, not target ID. Requires target edit permission. Dismisses pending human reviews; a waiting stage or case can then continue. Recorded results remain in history. Missing or inaccessible suites, unsupported owner types, and repeated deletion return 404. {EXPECTATIONS_FEATURE_HELP} {EXPECTATIONS_GRADING_HELP}"
+        "Delete a stage, procedure-stage, case, or procedure root suite and its owned checks by suite ID, not target ID. Requires target edit permission. Dismisses pending human reviews; a waiting stage or case can then continue. Recorded results remain in history. Missing or inaccessible suites, unsupported owner types, and repeated deletion return 404. {EXPECTATIONS_GRADING_HELP}"
     )
 }
 

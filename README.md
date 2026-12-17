@@ -251,8 +251,8 @@ interloom procedure-stages expectations <procedure-stage-id>
 These read-only commands return the directly attached root suite and checks in
 stored order. They do not run evaluation, modify reviews, or combine stage
 expectations. A missing or inaccessible suite returns HTTP 404
-`expectations_not_found`. Case-level evaluation is not implemented. Applying a
-procedure does not currently copy its procedure-level expectations to a case.
+`expectations_not_found`. Applying a procedure copies its direct expectations
+to the case.
 There are no pagination flags.
 
 Set a complete definition for a stage, procedure stage, case, or procedure with a raw JSON body
@@ -263,8 +263,12 @@ interloom expectations set --data '{"target":{"type":"STAGE","id":"<stage-id>"},
 ```
 
 Targets must be `STAGE`, `PROCEDURE_STAGE`, `CASE`, or `PROCEDURE`, and you must have edit permission.
-Case and procedure reads, writes, and deletion require the
-`pro-2194-allow-creating-expectations-for-an-entire` feature flag.
+Check definitions use `human_review`, `output_assertion`, `state_assertion`,
+`tool_calls`, or `llm_judge`. An `llm_judge` (Model) check has a model grade the
+completed work against the check title; set `model` to a model ID from
+`models list`, or null for the organization's default. Adding or changing a
+Model check requires the `pro-2197-llm-as-a-judge-expectations` feature flag;
+saved Model checks that you send unchanged are kept.
 Output assertions support only stages and procedure stages.
 Supply at least one check. This creates or replaces the complete definition;
 it does not append checks. Omitted `mode` and `is_gating` reset to `all` and
