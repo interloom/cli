@@ -29,6 +29,8 @@ fn cli(base: &str) -> Command {
         .env("INTERLOOM_API_KEY", "test")
         .stdin(Stdio::null())
         .kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.env("SystemRoot", std::env::var_os("SystemRoot").unwrap());
     cmd
 }
 
