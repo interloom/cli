@@ -46,7 +46,7 @@ pub fn exit_on_interrupt() {
 pub fn prompt_hidden(prompt: &str) -> Result<String, crate::error::Error> {
     eprint!("{prompt}");
     let _ = io::stderr().flush();
-    let data = read_password()?;
+    let data = with_hidden_input(read_line)?;
     eprintln!();
     let key = String::from_utf8_lossy(&data).trim().to_string();
     if key.is_empty() {
@@ -71,11 +71,11 @@ extern "C" fn on_signal(_: libc::c_int) {
 }
 
 #[cfg(unix)]
-fn read_password() -> Result<Vec<u8>, crate::error::Error> {
+fn with_hidden_input<T>(read: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
     unsafe {
         let mut old: libc::termios = std::mem::zeroed();
         if libc::tcgetattr(0, &mut old) != 0 {
-            return Err(io::Error::last_os_error().into());
+            return Err(io::Error::last_os_error());
         }
         SAVED = Some(old);
         libc::signal(libc::SIGINT, on_signal as *const () as libc::sighandler_t);
@@ -85,7 +85,7 @@ fn read_password() -> Result<Vec<u8>, crate::error::Error> {
         new.c_lflag |= libc::ICANON | libc::ISIG;
         new.c_iflag |= libc::ICRNL;
         libc::tcsetattr(0, libc::TCSANOW, &new);
-        let res = read_line();
+        let res = read();
         libc::tcsetattr(0, libc::TCSANOW, &old);
         libc::signal(libc::SIGINT, libc::SIG_DFL);
         libc::signal(libc::SIGTERM, libc::SIG_DFL);
@@ -94,7 +94,7 @@ fn read_password() -> Result<Vec<u8>, crate::error::Error> {
 }
 
 #[cfg(windows)]
-fn read_password() -> Result<Vec<u8>, crate::error::Error> {
+fn with_hidden_input<T>(read: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
     use std::sync::Mutex;
     use windows_sys::Win32::System::Console::*;
 
@@ -114,27 +114,27 @@ fn read_password() -> Result<Vec<u8>, crate::error::Error> {
         let mut old = 0;
         let mut saved = MODE.lock().unwrap();
         if GetConsoleMode(h, &mut old) == 0 || SetConsoleCtrlHandler(Some(restore), 1) == 0 {
-            return Err(io::Error::last_os_error().into());
+            return Err(io::Error::last_os_error());
         }
         let hidden = (old & !ENABLE_ECHO_INPUT) | ENABLE_PROCESSED_INPUT | ENABLE_LINE_INPUT;
         if SetConsoleMode(h, hidden) == 0 {
             let err = io::Error::last_os_error();
             drop(saved);
             SetConsoleCtrlHandler(Some(restore), 0);
-            return Err(err.into());
+            return Err(err);
         }
         *saved = Some(old);
         drop(saved);
-        let res = read_line();
+        let res = read();
         let mut saved = MODE.lock().unwrap();
         let restore_error = (SetConsoleMode(h, old) == 0).then(io::Error::last_os_error);
         *saved = None;
         drop(saved);
         if SetConsoleCtrlHandler(Some(restore), 0) == 0 {
-            return Err(io::Error::last_os_error().into());
+            return Err(io::Error::last_os_error());
         }
         if let Some(err) = restore_error {
-            return Err(err.into());
+            return Err(err);
         }
         res
     }
@@ -186,21 +186,23 @@ fn interrupt_restores_console() {
     }
     let original = mode();
     assert_ne!(original & ENABLE_ECHO_INPUT, 0);
-    std::thread::spawn(read_password);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while mode() & ENABLE_ECHO_INPUT != 0 && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    assert_eq!(mode() & ENABLE_ECHO_INPUT, 0);
-    assert_ne!(unsafe { GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0) }, 0);
-    while !INTERRUPTED.load(Ordering::Acquire) && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    assert!(INTERRUPTED.load(Ordering::Acquire));
+    with_hidden_input(|| {
+        assert_eq!(mode() & ENABLE_ECHO_INPUT, 0);
+        assert_ne!(unsafe { GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0) }, 0);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !INTERRUPTED.load(Ordering::Acquire) {
+            assert!(Instant::now() < deadline, "Ctrl+C handler did not run");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // Check the handler before normal prompt cleanup can restore echo.
+        assert_eq!(mode(), original);
+        Ok(())
+    })
+    .unwrap();
     assert_eq!(mode(), original);
 }
 
-fn read_line() -> Result<Vec<u8>, crate::error::Error> {
+fn read_line() -> io::Result<Vec<u8>> {
     let mut out = Vec::new();
     io::stdin().lock().read_until(b'\n', &mut out)?;
     Ok(out)
