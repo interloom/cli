@@ -22,7 +22,7 @@ serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision
 reqwest = { version = "0.13", default-features = false, features = ["stream", "rustls-no-provider", "gzip", "socks"] }
 ipnet = "2"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
-getrandom = "0.3"
+getrandom = "0.4"
 clap = { version = "4.6.10", default-features = false, features = ["string", "std", "help", "usage", "error-context", "suggestions", "unstable-ext"] }
 clap_complete = "4.6.12"
 csv = "1.4.0"
