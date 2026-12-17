@@ -1,13 +1,10 @@
 //! Interloom tools for the official MCP SDK's stdio and Streamable HTTP servers.
 
-use crate::cli::{Args, Cmd, Ctx, Flag, Kind};
-use crate::client::Client;
-use crate::commands::{
-    self as cmds, Resource, api_resources, apply_list_defaults, deleted_body, encode_sorted_map,
-};
+use crate::cli::{Ctx, Run, boolean, command, flag};
+use crate::client::{Client, Query, path_escape};
+use crate::commands::{self as cmds, Resource, api_resources, apply_list_defaults, deleted_body};
 use crate::error::Error;
-use crate::goutil::{Query, format_go_float, path_escape};
-use crate::json::{self, write_str};
+use clap::Command;
 use rmcp::{
     ErrorData, RoleServer, ServerHandler, ServiceExt,
     model::{
@@ -142,12 +139,9 @@ impl ToolArgs {
             .transpose()
     }
     fn required_string(&self, name: &str) -> R<String> {
-        self.string(name)?.filter(|v| !v.is_empty()).ok_or_else(|| {
-            Error::msg(format!(
-                "missing required argument {}",
-                json::go_quote(name.as_bytes())
-            ))
-        })
+        self.string(name)?
+            .filter(|v| !v.is_empty())
+            .ok_or_else(|| Error::msg(format!("missing required argument {name:?}")))
     }
     fn int(&self, name: &str) -> R<Option<i64>> {
         self.present(name)
@@ -175,7 +169,6 @@ impl ToolArgs {
             Some(Value::Array(items)) => items
                 .iter()
                 .map(|v| match v {
-                    Value::Null => Ok(String::new()),
                     Value::String(s) => Ok(s.clone()),
                     _ => Err(err()),
                 })
@@ -228,33 +221,22 @@ fn body_from_args(args: &ToolArgs, r: &Resource, create: bool) -> R<Vec<u8>> {
             )));
         }
     }
-    let mut out = Vec::new();
-    for f in fields {
-        if !args.has(f.name) {
-            continue;
-        }
-        let mut v = Vec::new();
-        if f.boolean {
-            let b = args.bool_arg(f.name, f.name)?.unwrap_or(false);
-            v.extend_from_slice(if b { b"true" } else { b"false" });
-        } else if f.multi {
-            let vals = args.string_slice(f.name)?.unwrap_or_default();
-            let o = json::Obj::new().strs("x", Some(&vals)).finish();
-            v = o[5..o.len() - 1].to_vec();
+    let mut body = JsonObject::new();
+    for f in fields.iter().filter(|f| args.has(f.name)) {
+        let value = if f.multi {
+            json!(args.string_slice(f.name)?)
+        } else if f.boolean {
+            json!(args.bool_arg(f.name, f.name)?)
         } else {
-            write_str(
-                &mut v,
-                args.string(f.name)?.unwrap_or_default().as_bytes(),
-                true,
-            );
-        }
-        out.push((f.name.to_string(), v));
+            json!(args.string(f.name)?)
+        };
+        body.insert(f.name.into(), value);
     }
-    Ok(encode_sorted_map(out))
+    Ok(serde_json::to_vec(&body)?)
 }
 
 fn list_query_from_args(args: &ToolArgs, r: &Resource) -> R<Query> {
-    let mut q = Query::new();
+    let mut q = Query::default();
     if !r.no_paging {
         add_int(&mut q, args, "limit")?;
         add_str(&mut q, args, "cursor")?;
@@ -487,7 +469,7 @@ fn tools() -> Vec<Tool> {
         |c, a| {
             let id = a.required_string("agent_id")?;
             let ids = a.string_slice("tool_ids")?;
-            let body = json::Obj::new().strs("tool_ids", ids.as_deref()).finish();
+            let body = serde_json::to_vec(&json!({"tool_ids":ids}))?;
             c.replace(&format!("agents/{}/tools", path_escape(&id)), &body, &[])
         },
     ));
@@ -518,7 +500,7 @@ fn tools() -> Vec<Tool> {
         ),
         |c, a| {
             let id = a.required_string("id")?;
-            let mut q = Query::new();
+            let mut q = Query::default();
             add_int(&mut q, a, "limit")?;
             add_str(&mut q, a, "cursor")?;
             add_str(&mut q, a, "direction")?;
@@ -605,11 +587,9 @@ fn tools() -> Vec<Tool> {
             let url = cmds::download_url(&raw, &id)?;
             let mut f = cmds::create_out_file(&out)?;
             c.fetch_to(&url, &mut f)?;
-            Ok(json::Obj::new()
-                .str("id", &id)
-                .str("path", &out)
-                .str("status", "downloaded")
-                .finish())
+            Ok(serde_json::to_vec(
+                &json!({"id":id,"path":out,"status":"downloaded"}),
+            )?)
         },
     ));
     t.push(tool(
@@ -850,44 +830,36 @@ fn tools() -> Vec<Tool> {
                 let v = r
                     .as_f64()
                     .ok_or_else(|| Error::msg("recorded_seconds must be a number"))?;
-                secs = format_go_float(v);
+                secs = v.to_string();
             }
             cmds::transcribe(c, &path, &ct, &langs, &secs, &thread)
         },
     ));
-    // The Go server keeps tools in a name-sorted set; later registrations win.
+    // Specialized tools override generic resource tools.
     t.reverse();
     t.sort_by(|a, b| a.definition.name.cmp(&b.definition.name));
     t.dedup_by(|a, b| a.definition.name == b.definition.name);
     t
 }
 
-fn json_text(raw: &[u8]) -> String {
-    if raw.trim_ascii().is_empty() {
-        return String::new();
-    }
-    let mut buf = Vec::new();
-    let text = if json::indent_into(raw, &mut buf) {
-        &buf
-    } else {
-        raw
-    };
-    String::from_utf8_lossy(text).into_owned()
-}
-
 fn tool_result(result: R<Vec<u8>>) -> CallToolResult {
     match result {
         Ok(raw) => {
-            let mut result = CallToolResult::success(vec![ContentBlock::text(json_text(&raw))]);
-            if raw.trim_ascii().starts_with(b"{") {
-                result.structured_content = serde_json::from_slice(&raw).ok();
-            }
+            let value = serde_json::from_slice::<Value>(&raw).ok();
+            let text = match &value {
+                Some(v) => format!("{v:#}"),
+                None => String::from_utf8_lossy(&raw).into_owned(),
+            };
+            let mut result = CallToolResult::success(vec![ContentBlock::text(text)]);
+            result.structured_content = value.filter(Value::is_object);
             result
         }
         Err(err) => {
-            let text = match &err {
-                Error::Api { body, .. } if json::valid(body) => json_text(body),
-                _ => err.text(),
+            let text = match err {
+                Error::Api {
+                    body: Some(body), ..
+                } => format!("{body:#}"),
+                _ => err.to_string(),
             };
             CallToolResult::error(vec![ContentBlock::text(text)])
         }
@@ -898,6 +870,7 @@ fn tool_result(result: R<Vec<u8>>) -> CallToolResult {
 struct Server {
     client: Arc<Client>,
     tools: Arc<[Tool]>,
+    workers: Arc<tokio::sync::Semaphore>,
 }
 
 impl ServerHandler for Server {
@@ -928,97 +901,28 @@ impl ServerHandler for Server {
             .tools
             .binary_search_by(|t| t.definition.name.cmp(&request.name))
             .map_err(|_| {
-                ErrorData::invalid_params(
-                    format!("unknown tool {}", json::go_quote(request.name.as_bytes())),
-                    None,
-                )
+                ErrorData::invalid_params(format!("unknown tool {:?}", request.name), None)
             })?;
-        let server = self.clone();
+        // Bound tool concurrency without taking the threads needed by Tokio file I/O.
+        let permit = context
+            .ct
+            .run_until_cancelled(self.workers.clone().acquire_owned())
+            .await
+            .ok_or_else(|| ErrorData::internal_error("request cancelled", None))?
+            .expect("tool semaphore never closes");
+        let tools = self.tools.clone();
+        let client = self.client.with_cancellation(context.ct.clone());
         tokio::task::spawn_blocking(move || {
+            let _permit = permit;
             if context.ct.is_cancelled() {
                 return Err(ErrorData::internal_error("request cancelled", None));
             }
             let args = ToolArgs(request.arguments.unwrap_or_default());
-            Ok(tool_result((server.tools[i].handler)(&server.client, &args)).into())
+            Ok(tool_result((tools[i].handler)(&client, &args)).into())
         })
         .await
         .map_err(|e| ErrorData::internal_error(e.to_string(), None))?
     }
-}
-
-/// Go's `net.SplitHostPort`.
-fn split_host_port(hp: &str) -> Result<(String, String), String> {
-    let err = |why: &str| Err(format!("address {hp}: {why}"));
-    let Some(i) = hp.rfind(':') else {
-        return err("missing port in address");
-    };
-    let (host, port);
-    if hp.starts_with('[') {
-        let Some(end) = hp.find(']') else {
-            return err("missing ']' in address");
-        };
-        if end + 1 == hp.len() {
-            return err("missing port in address");
-        }
-        if end + 1 != i {
-            return if hp.as_bytes()[end + 1] == b':' {
-                err("too many colons in address")
-            } else {
-                err("missing port in address")
-            };
-        }
-        host = &hp[1..end];
-        if hp[1..].contains('[') {
-            return err("unexpected '[' in address");
-        }
-        if hp[end + 1..].contains(']') {
-            return err("unexpected ']' in address");
-        }
-    } else {
-        host = &hp[..i];
-        if host.contains(':') {
-            return err("too many colons in address");
-        }
-        if hp.contains('[') {
-            return err("unexpected '[' in address");
-        }
-        if hp.contains(']') {
-            return err("unexpected ']' in address");
-        }
-    }
-    port = &hp[i + 1..];
-    Ok((host.to_string(), port.to_string()))
-}
-fn validate_loopback(addr: &str) -> Result<(), Error> {
-    let (host, port) = split_host_port(addr).map_err(|e| {
-        Error::msg(format!(
-            "invalid --addr {}: {e}",
-            json::go_quote(addr.as_bytes())
-        ))
-    })?;
-    if port.is_empty() {
-        return Err(Error::msg(format!(
-            "invalid --addr {}: missing port",
-            json::go_quote(addr.as_bytes())
-        )));
-    }
-    if host.eq_ignore_ascii_case("localhost") {
-        return Ok(());
-    }
-    let ok = match host.parse::<std::net::IpAddr>() {
-        Ok(std::net::IpAddr::V4(v4)) => v4.is_loopback(),
-        Ok(std::net::IpAddr::V6(v6)) => {
-            v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v| v.is_loopback())
-        }
-        Err(_) => false,
-    };
-    if !ok {
-        return Err(Error::msg(format!(
-            "--addr must bind to localhost or a loopback IP, got {}",
-            json::go_quote(addr.as_bytes())
-        )));
-    }
-    Ok(())
 }
 
 fn normalize_endpoint(e: &str) -> Result<String, Error> {
@@ -1042,11 +946,31 @@ fn normalize_endpoint(e: &str) -> Result<String, Error> {
     Ok(e)
 }
 
-async fn serve_http(server: Server, addr: &str, endpoint: &str, config_name: &str) -> R<()> {
-    let listener = tokio::net::TcpListener::bind(addr).await.map_err(|e| {
-        let reason = crate::sys::io_error_text(&e, None);
-        Error::msg(format!("listen tcp {addr}: bind: {reason}"))
-    })?;
+fn loopback_addr(addr: &str) -> R<std::net::SocketAddr> {
+    if let Some((host, port)) = addr.split_once(':')
+        && host.eq_ignore_ascii_case("localhost")
+        && let Ok(port) = port.parse()
+    {
+        return Ok(([127, 0, 0, 1], port).into());
+    }
+    let socket: std::net::SocketAddr = addr
+        .parse()
+        .map_err(|e| Error::msg(format!("invalid --addr {addr:?}: {e}")))?;
+    if !socket.ip().to_canonical().is_loopback() {
+        return Err(Error::msg(format!(
+            "--addr must bind to localhost or a loopback IP, got {addr:?}"
+        )));
+    }
+    Ok(socket)
+}
+
+async fn serve_http(
+    server: Server,
+    addr: std::net::SocketAddr,
+    endpoint: &str,
+    config_name: &str,
+) -> R<()> {
+    let listener = tokio::net::TcpListener::bind(addr).await?;
     let local = listener.local_addr()?;
     let mut config = StreamableHttpServerConfig::default().with_json_response(true);
     config.allowed_hosts.push(local.ip().to_string());
@@ -1056,17 +980,20 @@ async fn serve_http(server: Server, addr: &str, endpoint: &str, config_name: &st
         .without_v07_checks()
         .route_service(endpoint, service);
     eprintln!(
-        "Interloom MCP server listening at http://{local}{endpoint} using config {}. Press Ctrl-C to stop.",
-        json::go_quote(config_name.as_bytes())
+        "Interloom MCP server listening at http://{local}{endpoint} using config {config_name:?}. Press Ctrl-C to stop."
     );
     axum::serve(listener, router).await?;
     Ok(())
 }
 
-fn run_mcp(ctx: &mut Ctx) -> Result<(), Error> {
-    let http = ctx.bool("http");
-    let mut endpoint = String::new();
-    if !http {
+fn run_mcp(ctx: &Ctx) -> Result<(), Error> {
+    let http = ctx.value::<bool>("http");
+    let binding = if http {
+        Some((
+            loopback_addr(&ctx.str("addr"))?,
+            normalize_endpoint(&ctx.str("endpoint"))?,
+        ))
+    } else {
         let mut only = Vec::new();
         if ctx.changed("addr") {
             only.push("--addr");
@@ -1077,64 +1004,66 @@ fn run_mcp(ctx: &mut Ctx) -> Result<(), Error> {
         if !only.is_empty() {
             return Err(Error::msg(format!("{} require --http", only.join(" and "))));
         }
-    } else {
-        validate_loopback(&ctx.str("addr"))?;
-        endpoint = normalize_endpoint(&ctx.str("endpoint"))?;
-    }
+        None
+    };
     let r = crate::config::resolve(&ctx.str("config-name"), &ctx.str("base-url"))?;
     let server = Server {
         client: Arc::new(Client::new(&r.base_url, &r.api_key)?),
         tools: tools().into(),
+        workers: Arc::new(tokio::sync::Semaphore::new(8)),
     };
     crate::sys::exit_on_interrupt();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .max_blocking_threads(8)
-        .build()?
-        .block_on(async {
-            if http {
-                return serve_http(server, &ctx.str("addr"), &endpoint, &r.config_name).await;
-            }
-            let running = server
-                .serve(rmcp::transport::stdio())
-                .await
-                .map_err(|e| Error::msg(e.to_string()))?;
-            running
-                .waiting()
-                .await
-                .map_err(|e| Error::msg(e.to_string()))?;
-            Ok(())
-        })
+    let runtime = server.client.runtime.clone();
+    runtime.block_on(async {
+        if let Some((addr, endpoint)) = binding {
+            return serve_http(server, addr, &endpoint, &r.config_name).await;
+        }
+        let running = server
+            .serve(rmcp::transport::stdio())
+            .await
+            .map_err(|e| Error::msg(e.to_string()))?;
+        running
+            .waiting()
+            .await
+            .map_err(|e| Error::msg(e.to_string()))?;
+        Ok(())
+    })
 }
 
-pub fn mcp_cmd() -> Cmd {
-    Cmd::new("mcp", "Run an MCP server exposing Interloom tools")
-        .long("Run a Model Context Protocol server over stdio.\n\nThis default mode lets MCP clients launch `interloom mcp` directly. Pass\n--http to instead serve Streamable HTTP on a loopback address. HTTP mode\nhas no MCP-level auth because it is restricted to localhost; API calls use\nthe same saved config token as the rest of the CLI.")
-        .args(Args::None)
-        .pflag(Flag::new(Kind::Str, "config-name", "name of the config to use (defaults to the current config)").short(b'c'))
-        .flag(Flag::new(Kind::Bool, "http", "serve MCP over local Streamable HTTP instead of stdio"))
-        .flag(Flag::new(Kind::Str, "addr", "loopback address for --http mode to listen on").def("127.0.0.1:8765"))
-        .flag(Flag::new(Kind::Str, "endpoint", "HTTP endpoint path for --http mode").def("/mcp"))
+pub fn mcp_cmd() -> Command {
+    command("mcp", "Run an MCP server exposing Interloom tools")
+        .long_about("Run a Model Context Protocol server over stdio.\n\nThis default mode lets MCP clients launch `interloom mcp` directly. Pass\n--http to instead serve Streamable HTTP on a loopback address. HTTP mode\nhas no MCP-level auth because it is restricted to localhost; API calls use\nthe same saved config token as the rest of the CLI.")
+        .arg(cmds::config_flag())
+        .arg(boolean("http", "serve MCP over local Streamable HTTP instead of stdio"))
+        .arg(flag("addr", "loopback address for --http mode to listen on").default_value("127.0.0.1:8765"))
+        .arg(flag("endpoint", "HTTP endpoint path for --http mode").default_value("/mcp"))
         .run(run_mcp)
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
 
-    #[test]
-    fn split_matches_go() {
-        assert_eq!(
-            split_host_port("127.0.0.1:80"),
-            Ok(("127.0.0.1".into(), "80".into()))
+#[test]
+fn http_only_binds_loopback() {
+    for addr in [
+        "localhost:0",
+        "127.0.0.2:80",
+        "[::1]:443",
+        "[::ffff:127.0.0.1]:1",
+    ] {
+        assert!(
+            loopback_addr(addr)
+                .unwrap()
+                .ip()
+                .to_canonical()
+                .is_loopback()
         );
-        assert_eq!(split_host_port("[::1]:9"), Ok(("::1".into(), "9".into())));
-        assert_eq!(
-            split_host_port("localhost").unwrap_err(),
-            "address localhost: missing port in address"
-        );
-        assert_eq!(
-            split_host_port("::1:9").unwrap_err(),
-            "address ::1:9: too many colons in address"
-        );
+    }
+    for addr in [
+        "localhost",
+        "localhost:65536",
+        "example.org:80",
+        "0.0.0.0:80",
+        "[::]:80",
+        "[::ffff:192.0.2.1]:80",
+    ] {
+        assert!(loopback_addr(addr).is_err(), "{addr}");
     }
 }

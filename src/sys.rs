@@ -1,87 +1,13 @@
-//! Platform helpers: Go-style OS error text, terminal detection, the hidden
-//! API key prompt, and opening a browser.
+//! Terminal, file and browser operations.
 
-use std::io::{self, Read, Write};
-
-/// Go's `syscall.Errno` text for the common errors, falling back to the
-/// lowercased OS message without Rust's " (os error N)" suffix.
-fn errno_text(e: &io::Error) -> String {
-    #[cfg(unix)]
-    if let Some(code) = e.raw_os_error() {
-        let known = match code {
-            libc::ENOENT => Some("no such file or directory"),
-            libc::EACCES => Some("permission denied"),
-            libc::EISDIR => Some("is a directory"),
-            libc::ENOTDIR => Some("not a directory"),
-            libc::EEXIST => Some("file exists"),
-            libc::ENOSPC => Some("no space left on device"),
-            libc::EROFS => Some("read-only file system"),
-            libc::EPERM => Some("operation not permitted"),
-            libc::EBADF => Some("bad file descriptor"),
-            libc::ENOTEMPTY => Some("directory not empty"),
-            libc::ENAMETOOLONG => Some("file name too long"),
-            libc::ELOOP => Some("too many levels of symbolic links"),
-            libc::EADDRINUSE => Some("address already in use"),
-            libc::EADDRNOTAVAIL => Some("cannot assign requested address"),
-            libc::ECONNREFUSED => Some("connection refused"),
-            libc::ECONNRESET => Some("connection reset by peer"),
-            libc::EPIPE => Some("broken pipe"),
-            libc::ETIMEDOUT => Some("connection timed out"),
-            libc::ENETUNREACH => Some("network is unreachable"),
-            libc::EHOSTUNREACH => Some("no route to host"),
-            _ => None,
-        };
-        if let Some(k) = known {
-            return k.to_string();
-        }
-    }
-    #[cfg(windows)]
-    if let Some(code) = e.raw_os_error() {
-        let known = match code {
-            2 => Some("The system cannot find the file specified."),
-            3 => Some("The system cannot find the path specified."),
-            5 => Some("Access is denied."),
-            _ => None,
-        };
-        if let Some(k) = known {
-            return k.to_string();
-        }
-    }
-    let s = e.to_string();
-    let s = match s.find(" (os error") {
-        Some(i) => s[..i].to_string(),
-        None => s,
-    };
-    if cfg!(windows) { s } else { s.to_lowercase() }
-}
-
-/// Formats an error like Go's `*fs.PathError` (`op path: reason`) when an
-/// operation and path are given.
-pub fn io_error_text(e: &io::Error, op_path: Option<(&str, &str)>) -> String {
-    match op_path {
-        Some((op, path)) => format!("{op} {path}: {}", errno_text(e)),
-        None => errno_text(e),
-    }
-}
+use std::io::{self, BufRead, Read, Write};
 
 pub fn path_err<'a>(op: &'a str, path: &'a str) -> impl Fn(io::Error) -> crate::error::Error + 'a {
-    move |e| crate::error::Error::msg(io_error_text(&e, Some((op, path))))
+    move |e| crate::error::Error::msg(format!("{op} {path}: {e}"))
 }
 
 pub fn read_file(path: &str) -> Result<Vec<u8>, crate::error::Error> {
     std::fs::read(path).map_err(path_err("open", path))
-}
-
-#[cfg(unix)]
-pub fn stdin_is_tty() -> bool {
-    unsafe { libc::isatty(0) == 1 }
-}
-
-#[cfg(windows)]
-pub fn stdin_is_tty() -> bool {
-    use windows_sys::Win32::System::Console::{GetConsoleMode, GetStdHandle, STD_INPUT_HANDLE};
-    let mut mode = 0;
-    unsafe { GetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), &mut mode) != 0 }
 }
 
 pub fn read_all_stdin() -> io::Result<Vec<u8>> {
@@ -104,8 +30,7 @@ pub fn open_browser(url: &str) -> io::Result<()> {
     cmd.arg(url).spawn().map(|_| ())
 }
 
-/// Makes SIGINT and SIGTERM end the process with status 0, as the Go MCP
-/// server does when its signal context is cancelled.
+/// Treat SIGINT and SIGTERM as normal MCP shutdown.
 pub fn exit_on_interrupt() {
     #[cfg(unix)]
     unsafe {
@@ -117,8 +42,7 @@ pub fn exit_on_interrupt() {
     }
 }
 
-/// Reads a line from the terminal with echo disabled, like Go's
-/// `term.ReadPassword`. Ctrl-C restores the terminal and exits with 130.
+/// Reads a line with echo disabled. Restore the console even on Ctrl+C.
 pub fn prompt_hidden(prompt: &str) -> Result<String, crate::error::Error> {
     eprint!("{prompt}");
     let _ = io::stderr().flush();
@@ -161,7 +85,7 @@ fn read_password() -> Result<Vec<u8>, crate::error::Error> {
         new.c_lflag |= libc::ICANON | libc::ISIG;
         new.c_iflag |= libc::ICRNL;
         libc::tcsetattr(0, libc::TCSANOW, &new);
-        let res = read_line_raw();
+        let res = read_line();
         libc::tcsetattr(0, libc::TCSANOW, &old);
         libc::signal(libc::SIGINT, libc::SIG_DFL);
         libc::signal(libc::SIGTERM, libc::SIG_DFL);
@@ -171,41 +95,113 @@ fn read_password() -> Result<Vec<u8>, crate::error::Error> {
 
 #[cfg(windows)]
 fn read_password() -> Result<Vec<u8>, crate::error::Error> {
+    use std::sync::Mutex;
     use windows_sys::Win32::System::Console::*;
+
+    // Windows delivers Ctrl+C on a separate thread. Serialize restoration
+    // with disabling echo so an interrupt cannot leave the console hidden.
+    static MODE: Mutex<Option<u32>> = Mutex::new(None);
+    unsafe extern "system" fn restore(_: u32) -> i32 {
+        if let Some(mode) = *MODE.lock().unwrap() {
+            unsafe { SetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), mode) };
+        }
+        // Continue to the default handler, which terminates the process.
+        0
+    }
+
     unsafe {
         let h = GetStdHandle(STD_INPUT_HANDLE);
         let mut old = 0;
-        GetConsoleMode(h, &mut old);
-        SetConsoleMode(
-            h,
-            (old & !ENABLE_ECHO_INPUT) | ENABLE_PROCESSED_INPUT | ENABLE_LINE_INPUT,
-        );
-        let res = read_line_raw();
-        SetConsoleMode(h, old);
+        let mut saved = MODE.lock().unwrap();
+        if GetConsoleMode(h, &mut old) == 0 || SetConsoleCtrlHandler(Some(restore), 1) == 0 {
+            return Err(io::Error::last_os_error().into());
+        }
+        let hidden = (old & !ENABLE_ECHO_INPUT) | ENABLE_PROCESSED_INPUT | ENABLE_LINE_INPUT;
+        if SetConsoleMode(h, hidden) == 0 {
+            let err = io::Error::last_os_error();
+            drop(saved);
+            SetConsoleCtrlHandler(Some(restore), 0);
+            return Err(err.into());
+        }
+        *saved = Some(old);
+        drop(saved);
+        let res = read_line();
+        let mut saved = MODE.lock().unwrap();
+        let restore_error = (SetConsoleMode(h, old) == 0).then(io::Error::last_os_error);
+        *saved = None;
+        drop(saved);
+        if SetConsoleCtrlHandler(Some(restore), 0) == 0 {
+            return Err(io::Error::last_os_error().into());
+        }
+        if let Some(err) = restore_error {
+            return Err(err.into());
+        }
         res
     }
 }
 
-/// Reads bytes up to a newline, dropping `\r`, like Go's `readPasswordLine`.
-fn read_line_raw() -> Result<Vec<u8>, crate::error::Error> {
-    let mut out = Vec::new();
-    let mut b = [0u8; 1];
-    let mut stdin = io::stdin().lock();
-    loop {
-        match stdin.read(&mut b) {
-            Ok(0) => {
-                if out.is_empty() {
-                    return Err(crate::error::Error::msg("EOF"));
-                }
-                return Ok(out);
-            }
-            Ok(_) => match b[0] {
-                b'\n' => return Ok(out),
-                b'\r' => {}
-                c => out.push(c),
-            },
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(e) => return Err(e.into()),
-        }
+#[cfg(windows)]
+#[test]
+fn interrupt_restores_console() {
+    use std::os::windows::{io::AsRawHandle, process::CommandExt};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+    use windows_sys::Win32::System::Console::*;
+
+    // Send Ctrl+C only to a private console, never to the test runner's shell.
+    if std::env::var_os("INTERLOOM_TEST_CONSOLE").is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "sys::interrupt_restores_console"])
+            .env("INTERLOOM_TEST_CONSOLE", "1")
+            .creation_flags(0x10) // CREATE_NEW_CONSOLE
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
     }
+
+    static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+    unsafe extern "system" fn observe(_: u32) -> i32 {
+        INTERRUPTED.store(true, Ordering::Release);
+        1
+    }
+    let input = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("CONIN$")
+        .unwrap();
+    let h = input.as_raw_handle();
+    let mode = || {
+        let mut m = 0;
+        assert_ne!(unsafe { GetConsoleMode(h, &mut m) }, 0);
+        m
+    };
+    unsafe {
+        let mut pid = 0;
+        assert_eq!(GetConsoleProcessList(&mut pid, 1), 1);
+        assert_eq!(pid, std::process::id());
+        assert_ne!(SetStdHandle(STD_INPUT_HANDLE, h), 0);
+        assert_ne!(SetConsoleCtrlHandler(None, 0), 0);
+        assert_ne!(SetConsoleCtrlHandler(Some(observe), 1), 0);
+    }
+    let original = mode();
+    assert_ne!(original & ENABLE_ECHO_INPUT, 0);
+    std::thread::spawn(read_password);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while mode() & ENABLE_ECHO_INPUT != 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(mode() & ENABLE_ECHO_INPUT, 0);
+    assert_ne!(unsafe { GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0) }, 0);
+    while !INTERRUPTED.load(Ordering::Acquire) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(INTERRUPTED.load(Ordering::Acquire));
+    assert_eq!(mode(), original);
+}
+
+fn read_line() -> Result<Vec<u8>, crate::error::Error> {
+    let mut out = Vec::new();
+    io::stdin().lock().read_until(b'\n', &mut out)?;
+    Ok(out)
 }

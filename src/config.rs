@@ -1,9 +1,9 @@
 //! Configs under ~/.config/interloom/<name>.json and credential resolution
-//! (flag > env > file), a port of the Go `internal/config` package.
+//! (flag > env > file).
 
 use crate::error::Error;
-use crate::json::{self, Value};
-use crate::sys::io_error_text;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
 use std::path::PathBuf;
 
 pub const ENV_API_KEY: &str = "INTERLOOM_API_KEY";
@@ -12,10 +12,12 @@ pub const ENV_CONFIG: &str = "INTERLOOM_CONFIG";
 const DEFAULT_DOMAIN: &str = "interloom.com";
 const ROOT_FILE: &str = "config.json";
 
-#[derive(Default, Clone, Debug)]
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
 pub struct Config {
     pub api_key: String,
     pub base_url: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub organization_slug: String,
 }
 
@@ -23,29 +25,13 @@ pub fn env(k: &str) -> String {
     std::env::var(k).unwrap_or_default()
 }
 
-/// `os.UserHomeDir`.
-fn home_dir() -> Result<String, Error> {
-    if cfg!(windows) {
-        let h = env("USERPROFILE");
-        if h.is_empty() {
-            return Err(Error::msg("%userprofile% is not defined"));
-        }
-        Ok(h)
-    } else {
-        let h = env("HOME");
-        if h.is_empty() {
-            return Err(Error::msg("$HOME is not defined"));
-        }
-        Ok(h)
-    }
-}
-
 pub fn dir() -> Result<PathBuf, Error> {
     let base = env("XDG_CONFIG_HOME");
     if !base.is_empty() {
         return Ok(PathBuf::from(base).join("interloom"));
     }
-    Ok(PathBuf::from(home_dir()?).join(".config").join("interloom"))
+    let home = std::env::home_dir().ok_or_else(|| Error::msg("cannot find home directory"))?;
+    Ok(home.join(".config").join("interloom"))
 }
 
 fn config_path(dir: &std::path::Path, name: &str) -> Result<PathBuf, Error> {
@@ -63,12 +49,10 @@ pub fn name(host: &str, org: &str) -> String {
     }
 }
 
-fn disp(p: &std::path::Path) -> String {
-    p.to_string_lossy().into_owned()
-}
-
-fn write_private(path: &std::path::Path, data: &[u8]) -> Result<(), Error> {
+fn write_private(path: &std::path::Path, data: &impl Serialize) -> Result<(), Error> {
     use std::io::Write;
+    let mut bytes = serde_json::to_vec_pretty(data)?;
+    bytes.push(b'\n');
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create(true).truncate(true);
     #[cfg(unix)]
@@ -76,11 +60,9 @@ fn write_private(path: &std::path::Path, data: &[u8]) -> Result<(), Error> {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    let mut f = opts
-        .open(path)
-        .map_err(|e| Error::msg(io_error_text(&e, Some(("open", &disp(path))))))?;
-    f.write_all(data)
-        .map_err(|e| Error::msg(io_error_text(&e, Some(("write", &disp(path))))))
+    opts.open(path)
+        .and_then(|mut f| f.write_all(&bytes))
+        .map_err(|e| Error::msg(format!("write {}: {e}", path.display())))
 }
 
 fn mkdir_all(dir: &std::path::Path) -> Result<(), Error> {
@@ -92,22 +74,13 @@ fn mkdir_all(dir: &std::path::Path) -> Result<(), Error> {
         b.mode(0o700);
     }
     b.create(dir)
-        .map_err(|e| Error::msg(io_error_text(&e, Some(("mkdir", &disp(dir))))))
+        .map_err(|e| Error::msg(format!("create {}: {e}", dir.display())))
 }
 
 pub fn save_config(name: &str, cfg: &Config) -> Result<(), Error> {
     let dir = dir()?;
     mkdir_all(&dir)?;
-    let mut out = b"{\n  \"api_key\": ".to_vec();
-    json::write_str(&mut out, cfg.api_key.as_bytes(), true);
-    out.extend_from_slice(b",\n  \"base_url\": ");
-    json::write_str(&mut out, cfg.base_url.as_bytes(), true);
-    if !cfg.organization_slug.is_empty() {
-        out.extend_from_slice(b",\n  \"organization_slug\": ");
-        json::write_str(&mut out, cfg.organization_slug.as_bytes(), true);
-    }
-    out.extend_from_slice(b"\n}\n");
-    write_private(&config_path(&dir, name)?, &out)
+    write_private(&config_path(&dir, name)?, cfg)
 }
 
 pub fn list_configs() -> Result<Vec<String>, Error> {
@@ -115,7 +88,7 @@ pub fn list_configs() -> Result<Vec<String>, Error> {
     let entries = match std::fs::read_dir(&dir) {
         Ok(e) => e,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(Error::msg(io_error_text(&e, Some(("open", &disp(&dir)))))),
+        Err(e) => return Err(Error::msg(format!("read {}: {e}", dir.display()))),
     };
     let mut names = Vec::new();
     for e in entries.flatten() {
@@ -130,76 +103,23 @@ pub fn list_configs() -> Result<Vec<String>, Error> {
     Ok(names)
 }
 
-pub fn delete_config(name: &str) -> Result<(), (bool, Error)> {
-    let dir = dir().map_err(|e| (false, e))?;
-    let p = config_path(&dir, name).map_err(|e| (false, e))?;
-    if let Err(e) = std::fs::remove_file(&p) {
-        let nf = e.kind() == std::io::ErrorKind::NotFound;
-        return Err((
-            nf,
-            Error::msg(io_error_text(&e, Some(("remove", &disp(&p))))),
-        ));
-    }
+pub fn delete_config(name: &str) -> Result<(), Error> {
+    let path = config_path(&dir()?, name)?;
+    std::fs::remove_file(&path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => Error::msg(format!("config {name:?} not found")),
+        _ => Error::msg(format!("remove {}: {e}", path.display())),
+    })?;
     if current_config_name() == name {
-        set_current_config_name("").map_err(|e| (false, e))?;
+        set_current_config_name("")?;
     }
     Ok(())
 }
 
-/// Decodes the Go `Config` struct: case-insensitive keys, strings only. A
-/// type mismatch keeps the fields already set and reports an error.
-fn decode_struct(data: &[u8], fields: &[&str]) -> (Vec<String>, bool) {
-    let mut out = vec![String::new(); fields.len()];
-    let Some(v) = json::parse(data) else {
-        return (out, false);
-    };
-    let Value::Obj(members) = v else {
-        return (out, v == Value::Null);
-    };
-    let mut ok = true;
-    for (k, val) in members {
-        let idx = fields
-            .iter()
-            .position(|f| *f == k)
-            .or_else(|| fields.iter().position(|f| f.eq_ignore_ascii_case(&k)));
-        let Some(idx) = idx else { continue };
-        match val {
-            Value::Str(s) => out[idx] = s,
-            Value::Null => {}
-            _ => ok = false,
-        }
-    }
-    (out, ok)
-}
-
-pub fn load_config(name: &str) -> Result<Config, (Config, Error)> {
-    let dir = dir().map_err(|e| (Config::default(), e))?;
-    let p = config_path(&dir, name).map_err(|e| (Config::default(), e))?;
-    let data = std::fs::read(&p).map_err(|e| {
-        (
-            Config::default(),
-            Error::msg(io_error_text(&e, Some(("open", &disp(&p))))),
-        )
-    })?;
-    let (f, ok) = decode_struct(&data, &["api_key", "base_url", "organization_slug"]);
-    let cfg = Config {
-        api_key: f[0].clone(),
-        base_url: f[1].clone(),
-        organization_slug: f[2].clone(),
-    };
-    if ok {
-        Ok(cfg)
-    } else {
-        Err((cfg, Error::msg("invalid config")))
-    }
-}
-
-/// The partially decoded config, ignoring errors (Go's `cfg, _ := Load...`).
-pub fn load_lenient(name: &str) -> Config {
-    match load_config(name) {
-        Ok(c) => c,
-        Err((c, _)) => c,
-    }
+pub fn load_config(name: &str) -> Result<Config, Error> {
+    let path = config_path(&dir()?, name)?;
+    let data =
+        std::fs::read(&path).map_err(|e| Error::msg(format!("read {}: {e}", path.display())))?;
+    serde_json::from_slice(&data).map_err(|_| Error::msg(format!("invalid config {name:?}")))
 }
 
 pub fn current_config_name() -> String {
@@ -207,17 +127,19 @@ pub fn current_config_name() -> String {
     let Ok(data) = std::fs::read(dir.join(ROOT_FILE)) else {
         return String::new();
     };
-    let (f, ok) = decode_struct(&data, &["current_config_name"]);
-    if ok { f[0].clone() } else { String::new() }
+    #[derive(Deserialize)]
+    struct Settings {
+        current_config_name: String,
+    }
+    serde_json::from_slice::<Settings>(&data)
+        .map(|s| s.current_config_name)
+        .unwrap_or_default()
 }
 
 pub fn set_current_config_name(name: &str) -> Result<(), Error> {
     let dir = dir()?;
     mkdir_all(&dir)?;
-    let mut out = b"{\n  \"current_config_name\": ".to_vec();
-    json::write_str(&mut out, name.as_bytes(), true);
-    out.extend_from_slice(b"\n}\n");
-    write_private(&dir.join(ROOT_FILE), &out)
+    write_private(&dir.join(ROOT_FILE), &json!({"current_config_name": name}))
 }
 
 pub struct Resolved {
@@ -245,7 +167,7 @@ pub fn resolve(flag_config: &str, flag_base_url: &str) -> Result<Resolved, Error
     let cfg = if name.is_empty() {
         Config::default()
     } else {
-        load_lenient(&name)
+        load_config(&name).unwrap_or_default()
     };
     let r = Resolved {
         base_url: first(&[flag_base_url, &env(ENV_BASE_URL), &cfg.base_url]),
@@ -267,65 +189,43 @@ pub fn resolve(flag_config: &str, flag_base_url: &str) -> Result<Resolved, Error
 
 /// Maps user input to a canonical host name and base URL.
 pub fn normalize(input: &str) -> Result<(String, String), Error> {
-    let mut s = input.to_lowercase().trim().to_string();
-    if s.is_empty() {
+    let input = input.trim();
+    if input.is_empty() {
         return Err(Error::msg("empty host"));
     }
-    let mut scheme = String::new();
-    if let Some(i) = s.find("://") {
-        scheme = s[..i].to_string();
-        s = s[i + 3..].to_string();
-    }
-    if let Some(i) = s.find(['/', '?', '#']) {
-        s.truncate(i);
-    }
-    let (host, port) = split_host_port(&s);
-    if host.is_empty() {
-        return Err(Error::msg(format!(
-            "invalid host {}",
-            json::go_quote(input.as_bytes())
-        )));
-    }
-    if matches!(host.as_str(), "localhost" | "127.0.0.1" | "0.0.0.0" | "::1") {
-        return Ok((sanitize(&s), format!("http://{s}")));
-    }
-    let mut host = host;
-    if !host.contains('.') {
-        host = format!("{host}.{DEFAULT_DOMAIN}");
-    }
-    if scheme.is_empty() {
-        scheme = "https".into();
-    }
-    let authority = if port.is_empty() {
-        host.clone()
-    } else {
-        format!("{host}:{port}")
-    };
-    let base = format!("{scheme}://{authority}");
-    let suffix = format!(".{DEFAULT_DOMAIN}");
-    let name = match host.strip_suffix(&suffix) {
-        Some(n) => n.to_string(),
-        None => sanitize(&authority),
-    };
-    Ok((name, base))
-}
-
-fn split_host_port(a: &str) -> (String, String) {
-    if a.starts_with('[')
-        && let Some(i) = a.find(']')
+    let (scheme, rest) = input.split_once("://").unwrap_or(("https", input));
+    let invalid = || Error::msg("invalid instance URL");
+    let url = reqwest::Url::parse(&format!("{scheme}://{rest}")).map_err(|_| invalid())?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
     {
-        let host = a[1..i].to_string();
-        let port = a[i + 1..].strip_prefix(':').unwrap_or("").to_string();
-        return (host, port);
+        return Err(invalid());
     }
-    match a.rfind(':') {
-        Some(i) => (a[..i].to_string(), a[i + 1..].to_string()),
-        None => (a.to_string(), String::new()),
-    }
-}
-
-fn sanitize(s: &str) -> String {
-    s.replace([':', '/'], "-").replace(['[', ']'], "")
+    let host = url.host_str().ok_or_else(invalid)?;
+    let local = matches!(host, "localhost" | "127.0.0.1" | "0.0.0.0" | "[::1]");
+    let scheme = if local { "http" } else { url.scheme() };
+    let host = if !local && !host.contains(['.', ':']) {
+        format!("{host}.{DEFAULT_DOMAIN}")
+    } else {
+        host.to_owned()
+    };
+    // URL parsing drops default ports, but local instances always use HTTP.
+    let explicit_port = rest
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default()
+        .rsplit_once(':')
+        .and_then(|(_, p)| p.parse::<u16>().ok());
+    let authority = match explicit_port {
+        Some(port) => format!("{host}:{port}"),
+        None => host.clone(),
+    };
+    let name = host
+        .strip_suffix(&format!(".{DEFAULT_DOMAIN}"))
+        .map(str::to_owned)
+        .unwrap_or_else(|| authority.replace(':', "-").replace(['[', ']'], ""));
+    Ok((name, format!("{scheme}://{authority}")))
 }
 
 #[cfg(test)]
@@ -333,9 +233,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn normalize_matches_go() {
+    fn normalize_instances() {
         let n = |s: &str| normalize(s).unwrap();
         assert_eq!(n("dev"), ("dev".into(), "https://dev.interloom.com".into()));
+        assert_eq!(n("localhost:443").1, "http://localhost:443");
         assert_eq!(
             n("DEV.interloom.com/x"),
             ("dev".into(), "https://dev.interloom.com".into())
@@ -357,5 +258,7 @@ mod tests {
         );
         assert!(normalize("  ").is_err());
         assert!(normalize(":80").is_err());
+        assert!(normalize("dev:99999").is_err());
+        assert!(normalize("https://user@example.com").is_err());
     }
 }

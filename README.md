@@ -28,6 +28,16 @@ npm install -g @interloom/cli@0.34.0
 If your setup script uses `go install github.com/interloom/cli@latest`, replace
 that step with the npm or Cargo command above before you upgrade.
 
+If you saved a shell completion script, regenerate it after you upgrade.
+The old scripts call `__complete`, which the Rust CLI no longer provides.
+Run `interloom completion bash --help` for installation instructions. For other
+shells, replace `bash` with `zsh`, `fish`, or `powershell`.
+
+Use decimal numbers for numeric flags. For example, `--limit 010` now means
+10 instead of 8. Help formatting, error messages, JSON field order and character
+escaping can differ. In scripts, check the exit code and parse JSON fields.
+The CLI sends `--data` and `--file` request bodies without changes.
+
 ## Authentication
 
 `auth login` stores a long-lived API key for an instance. It defaults to

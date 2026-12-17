@@ -1,13 +1,12 @@
-//! The interloom command tree: a port of the Go `cmd` package (without the
-//! TUI). Help texts, flags and request shapes match the Go CLI.
+//! Interloom commands and API request construction.
 
-use crate::cli::{Args, Cmd, Ctx, Flag, Kind};
-use crate::client::Client;
+use crate::cli::{Ctx, Run, boolean, command, flag, integer, list_flag};
+use crate::client::{Client, Query, path_escape};
 use crate::config;
 use crate::error::Error;
-use crate::goutil::{Query, format_go_float, path_escape};
-use crate::json::{self, Obj, go_quote};
-use std::io::Write;
+use clap::Command;
+use serde_json::{Value, json};
+use std::io::{IsTerminal, Write};
 
 pub const IDEMPOTENCY_HELP: &str = "client key (1–255 characters); reuse with the same body for up to 7 days; different bodies return 409";
 pub const HEADER_IDEMPOTENCY: &str = "Idempotency-Key";
@@ -120,7 +119,7 @@ const F_SORT: Filter = fl("sort", "sort field: created_at or updated_at");
 const F_DIRECTION: Filter = fl("direction", "sort direction: asc or desc");
 const D_TAGS: Field = fd("tags", "tags (repeatable)").multi();
 
-/// The shared resource catalog, as Go's `apiResources()`.
+/// Resource definitions shared by CLI commands and MCP tools.
 pub fn api_resources() -> Vec<Resource> {
     let r = |name, singular| Resource {
         name,
@@ -257,49 +256,33 @@ pub fn api_resource(name: &str) -> Resource {
 
 // ---------------------------------------------------------------- helpers
 
-fn config_name(ctx: &Ctx) -> String {
-    if ctx.has_flag("config-name") {
-        ctx.str("config-name")
-    } else {
-        String::new()
-    }
-}
-
-fn base_url_flag(ctx: &Ctx) -> String {
-    ctx.str("base-url")
-}
-
-/// Go's `newClient`.
 pub fn new_client(ctx: &Ctx) -> Result<Client, Error> {
     let out = ctx.str("output");
     if out != "json" {
         return Err(Error::msg(format!(
-            "unsupported output format {} (only json is supported)",
-            go_quote(out.as_bytes())
+            "unsupported output format {out:?} (only json is supported)"
         )));
     }
-    let r = config::resolve(&config_name(ctx), &base_url_flag(ctx))?;
+    let r = config::resolve(&ctx.str("config-name"), &ctx.str("base-url"))?;
     Client::new(&r.base_url, &r.api_key)
 }
 
-/// Go's `output.JSON`: pretty-prints raw JSON; prints invalid JSON verbatim.
-pub fn print_result(raw: &[u8]) -> Result<(), Error> {
+fn print_json(value: &Value) -> Result<(), Error> {
+    let mut out = std::io::stdout().lock();
+    serde_json::to_writer_pretty(&mut out, value)?;
+    Ok(writeln!(out)?)
+}
+
+fn print_result(raw: &[u8]) -> Result<(), Error> {
     if raw.trim_ascii().is_empty() {
         return Ok(());
     }
-    let mut buf = Vec::with_capacity(raw.len() + raw.len() / 2 + 2);
-    if !json::indent_into(raw, &mut buf) {
-        buf.clear();
-        buf.extend_from_slice(raw);
+    if let Ok(value) = serde_json::from_slice(raw) {
+        return print_json(&value);
     }
-    buf.push(b'\n');
     let mut out = std::io::stdout().lock();
-    out.write_all(&buf).and_then(|_| out.flush()).map_err(|e| {
-        Error::msg(format!(
-            "write /dev/stdout: {}",
-            crate::sys::io_error_text(&e, None)
-        ))
-    })
+    out.write_all(raw)?;
+    Ok(writeln!(out)?)
 }
 
 fn idem_headers(ctx: &Ctx, enabled: bool) -> Vec<(&'static str, String)> {
@@ -314,47 +297,34 @@ fn hdrs<'a>(h: &'a [(&'static str, String)]) -> Vec<(&'a str, &'a str)> {
     h.iter().map(|(k, v)| (*k, v.as_str())).collect()
 }
 
-fn body_flags(c: Cmd) -> Cmd {
-    c.flag(
-        Flag::new(
-            Kind::Str,
-            "file",
-            "path to a JSON body file, or - for stdin",
-        )
-        .short(b'f'),
-    )
-    .flag(Flag::new(Kind::Str, "data", "inline JSON body").short(b'd'))
+fn body_flags(c: Command) -> Command {
+    c.arg(flag("file", "path to a JSON body file, or - for stdin").short('f'))
+        .arg(flag("data", "inline JSON body").short('d'))
 }
 
-fn config_flag() -> Flag {
-    Flag::new(
-        Kind::Str,
+pub fn config_flag() -> clap::Arg {
+    flag(
         "config-name",
         "name of the config to use (defaults to the current config)",
     )
-    .short(b'c')
+    .short('c')
+    .global(true)
 }
 
-fn paging_flags(c: Cmd, limit_help: &str) -> Cmd {
-    c.flag(Flag::new(Kind::Int, "limit", limit_help))
-        .flag(Flag::new(Kind::Str, "cursor", CURSOR_HELP))
-        .flag(Flag::new(Kind::Bool, "all", ALL_HELP))
+fn paging_flags(c: Command, limit_help: &str) -> Command {
+    c.arg(integer("limit", limit_help))
+        .arg(flag("cursor", CURSOR_HELP))
+        .arg(boolean("all", ALL_HELP))
 }
 
-/// Go's `readBody`: --data > --file / piped stdin > error.
-pub fn read_body(ctx: &Ctx) -> Result<Vec<u8>, Error> {
+fn read_body(ctx: &Ctx) -> Result<Vec<u8>, Error> {
     let data = ctx.str("data");
     if !data.is_empty() {
         return Ok(data.into_bytes());
     }
     let file = ctx.str("file");
-    if file == "-" || (file.is_empty() && !crate::sys::stdin_is_tty()) {
-        return crate::sys::read_all_stdin().map_err(|e| {
-            Error::msg(format!(
-                "read /dev/stdin: {}",
-                crate::sys::io_error_text(&e, None)
-            ))
-        });
+    if file == "-" || (file.is_empty() && !std::io::stdin().is_terminal()) {
+        return Ok(crate::sys::read_all_stdin()?);
     }
     if !file.is_empty() {
         return crate::sys::read_file(&file);
@@ -368,24 +338,20 @@ fn raw_body_given(ctx: &Ctx) -> bool {
     ctx.changed("data") || ctx.changed("file")
 }
 
-/// Go's `resource.body`.
-pub fn resource_body(r: &Resource, ctx: &Ctx, create: bool) -> Result<Vec<u8>, Error> {
-    let mut out: Vec<(String, Vec<u8>)> = Vec::new();
+fn resource_body(r: &Resource, ctx: &Ctx, create: bool) -> Result<Vec<u8>, Error> {
+    let mut out = serde_json::Map::new();
     let mut missing = Vec::new();
     for f in r.fields_for(create) {
         let flag = f.flag_name();
         if ctx.changed(&flag) {
-            let mut v = Vec::new();
-            if f.multi {
-                let vals = ctx.slice(&flag);
-                v = Obj::new().strs("x", Some(&vals)).finish();
-                v = v[5..v.len() - 1].to_vec();
+            let value = if f.multi {
+                Value::from(ctx.slice(&flag))
             } else if f.boolean {
-                v.extend_from_slice(if ctx.bool(&flag) { b"true" } else { b"false" });
+                Value::Bool(ctx.value(&flag))
             } else {
-                json::write_str(&mut v, ctx.str(&flag).as_bytes(), true);
-            }
-            out.push((f.name.to_string(), v));
+                Value::String(ctx.str(&flag))
+            };
+            out.insert(f.name.into(), value);
             continue;
         }
         if create && f.required {
@@ -406,37 +372,19 @@ pub fn resource_body(r: &Resource, ctx: &Ctx, create: bool) -> Result<Vec<u8>, E
             missing.join(", ")
         )));
     }
-    Ok(encode_sorted_map(out))
+    Ok(serde_json::to_vec(&out)?)
 }
 
-/// Encodes a Go `map[string]any` of pre-encoded values (sorted keys).
-pub fn encode_sorted_map(mut m: Vec<(String, Vec<u8>)>) -> Vec<u8> {
-    m.sort_by(|a, b| a.0.cmp(&b.0));
-    let mut out = vec![b'{'];
-    for (i, (k, v)) in m.iter().enumerate() {
-        if i > 0 {
-            out.push(b',');
-        }
-        json::write_str(&mut out, k.as_bytes(), true);
-        out.push(b':');
-        out.extend_from_slice(v);
-    }
-    out.push(b'}');
-    out
-}
-
-/// Go's `fmt.Appendf(nil, `{"id":%q,"deleted":true}`, id)`.
 pub fn deleted_body(id: &str) -> Vec<u8> {
-    format!("{{\"id\":{},\"deleted\":true}}", go_quote(id.as_bytes())).into_bytes()
+    json!({"id": id, "deleted": true}).to_string().into_bytes()
 }
 
 // ---------------------------------------------------------------- resource commands
 
-/// Go's `resource.listQuery` (paging flags plus filters plus case defaults).
 fn list_query(r: &Resource, ctx: &Ctx) -> Query {
-    let mut q = Query::new();
+    let mut q = Query::default();
     if !r.no_paging && ctx.changed("limit") {
-        q.set("limit", ctx.int("limit").to_string());
+        q.set("limit", ctx.value::<i64>("limit").to_string());
     }
     if !r.no_paging {
         let cur = ctx.str("cursor");
@@ -493,60 +441,59 @@ fn paged_query(ctx: &Ctx) -> Query {
     list_query(&Resource::default(), ctx)
 }
 
-fn list_cmd(r: &Resource) -> Cmd {
+fn list_cmd(r: &Resource) -> Command {
     let rr = r.clone();
-    let mut c = Cmd::new("list", format!("List {}", r.name))
-        .args(Args::None)
-        .run(move |ctx| {
-            let c = new_client(ctx)?;
-            let q = list_query(&rr, ctx);
-            let all = !rr.no_paging && ctx.bool("all");
-            print_result(&list_or_all(&c, rr.name, &q, all)?)
-        });
+    let mut c = command("list", format!("List {}", r.name)).run(move |ctx| {
+        let c = new_client(ctx)?;
+        let q = list_query(&rr, ctx);
+        let all = !rr.no_paging && ctx.value::<bool>("all");
+        print_result(&list_or_all(&c, rr.name, &q, all)?)
+    });
     if !r.no_paging {
         c = paging_flags(c, "maximum number of items to return");
     }
     for f in &r.filters {
-        let kind = if f.multi { Kind::Slice } else { Kind::Str };
-        c = c.flag(Flag::new(kind, &f.name.replace('_', "-"), f.usage));
+        let name = f.name.replace('_', "-");
+        c = c.arg(if f.multi {
+            list_flag(&name, f.usage)
+        } else {
+            flag(&name, f.usage)
+        });
     }
     c
 }
 
-fn get_cmd(name: &'static str, singular: &str) -> Cmd {
-    Cmd::new("get <id>", format!("Get a single {singular} by ID"))
-        .args(Args::Exact(1))
-        .run(move |ctx| {
-            let c = new_client(ctx)?;
-            print_result(&c.get(name, &ctx.args[0])?)
-        })
+fn get_cmd(name: &'static str, singular: &str) -> Command {
+    command("get <id>", format!("Get a single {singular} by ID")).run(move |ctx| {
+        let c = new_client(ctx)?;
+        print_result(&c.get(name, &ctx.args[0])?)
+    })
 }
 
-fn field_flags(r: &Resource, mut c: Cmd, create: bool) -> Cmd {
+fn field_flags(r: &Resource, mut c: Command, create: bool) -> Command {
     for f in r.fields_for(create) {
         let mut usage = f.usage.to_string();
         if create && f.required {
             usage.push_str(" (required)");
         }
-        let kind = if f.multi {
-            Kind::Slice
+        let name = f.flag_name();
+        c = c.arg(if f.multi {
+            list_flag(&name, usage)
         } else if f.boolean {
-            Kind::Bool
+            boolean(&name, usage)
         } else {
-            Kind::Str
-        };
-        c = c.flag(Flag::new(kind, &f.flag_name(), usage));
+            flag(&name, usage)
+        });
     }
     c
 }
 
-fn create_cmd(r: &Resource) -> Cmd {
+fn create_cmd(r: &Resource) -> Command {
     let rr = r.clone();
-    let mut c = Cmd::new(
+    let mut c = command(
         "create",
         format!("Create a {} from a JSON body", r.singular),
     )
-    .args(Args::None)
     .run(move |ctx| {
         let c = new_client(ctx)?;
         let body = resource_body(&rr, ctx, true)?;
@@ -555,18 +502,17 @@ fn create_cmd(r: &Resource) -> Cmd {
     });
     c = body_flags(field_flags(r, c, true));
     if r.idempotent_create {
-        c = c.flag(Flag::new(Kind::Str, "idempotency-key", IDEMPOTENCY_HELP));
+        c = c.arg(flag("idempotency-key", IDEMPOTENCY_HELP));
     }
     c
 }
 
-fn update_cmd(r: &Resource) -> Cmd {
+fn update_cmd(r: &Resource) -> Command {
     let rr = r.clone();
-    let mut c = Cmd::new(
+    let mut c = command(
         "update <id>",
         format!("Update a {} from a JSON body", r.singular),
     )
-    .args(Args::Exact(1))
     .run(move |ctx| {
         let c = new_client(ctx)?;
         let body = resource_body(&rr, ctx, false)?;
@@ -575,71 +521,72 @@ fn update_cmd(r: &Resource) -> Cmd {
     });
     c = body_flags(field_flags(r, c, false));
     if r.idempotent_update {
-        c = c.flag(Flag::new(Kind::Str, "idempotency-key", IDEMPOTENCY_HELP));
+        c = c.arg(flag("idempotency-key", IDEMPOTENCY_HELP));
     }
     c
 }
 
-fn delete_cmd(name: &'static str, singular: &str) -> Cmd {
-    Cmd::new("delete <id>", format!("Delete a {singular} by ID"))
-        .args(Args::Exact(1))
-        .run(move |ctx| {
-            let c = new_client(ctx)?;
-            let mut raw = c.delete(name, &ctx.args[0], &[])?;
-            if raw.is_empty() {
-                raw = deleted_body(&ctx.args[0]);
-            }
-            print_result(&raw)
-        })
+fn delete_cmd(name: &'static str, singular: &str) -> Command {
+    command("delete <id>", format!("Delete a {singular} by ID")).run(move |ctx| {
+        let c = new_client(ctx)?;
+        let mut raw = c.delete(name, &ctx.args[0], &[])?;
+        if raw.is_empty() {
+            raw = deleted_body(&ctx.args[0]);
+        }
+        print_result(&raw)
+    })
 }
 
-fn relationships_cmd(r: &Resource) -> Cmd {
+fn relationships_cmd(r: &Resource) -> Command {
     let name = r.name;
-    let c = Cmd::new(
+    let c = command(
         "relationships <id>",
         format!("List a {}'s relationships", r.singular),
     )
-    .args(Args::Exact(1))
     .run(move |ctx| {
         let c = new_client(ctx)?;
         let q = paged_query(ctx);
         let path = format!("{name}/{}/relationships", path_escape(&ctx.args[0]));
-        print_result(&list_or_all(&c, &path, &q, ctx.bool("all"))?)
+        print_result(&list_or_all(&c, &path, &q, ctx.value::<bool>("all"))?)
     });
     paging_flags(c, "maximum number of relationships to return")
 }
 
-fn resource_cmd(r: &Resource) -> Cmd {
-    let mut c = Cmd::new(r.name, format!("Manage {}", r.name))
-        .pflag(config_flag())
-        .sub(list_cmd(r));
+fn resource_cmd(r: &Resource) -> Command {
+    let mut c = command(r.name, format!("Manage {}", r.name))
+        .arg(config_flag())
+        .subcommand(list_cmd(r));
     if !r.no_get {
-        c = c.sub(get_cmd(r.name, r.singular));
+        c = c.subcommand(get_cmd(r.name, r.singular));
     }
     if r.has_relationships {
-        c = c.sub(relationships_cmd(r));
+        c = c.subcommand(relationships_cmd(r));
     }
     if r.name == "cases" || r.name == "procedures" {
-        c = c.sub(expectations_get_cmd(r.name, r.singular));
+        c = c.subcommand(expectations_get_cmd(r.name, r.singular));
     }
     if r.read_only {
         return c;
     }
     if !r.no_create {
-        c = c.sub(create_cmd(r));
+        c = c.subcommand(create_cmd(r));
     }
     if !r.no_update {
-        c = c.sub(update_cmd(r));
+        c = c.subcommand(update_cmd(r));
     }
     if !r.no_delete {
-        c = c.sub(delete_cmd(r.name, r.singular));
+        c = c.subcommand(delete_cmd(r.name, r.singular));
     }
     c
 }
 
 /// A command that GETs a fixed sub-resource of one ID.
-fn get_sub(use_: &str, short: &str, path: impl Fn(&str) -> String + 'static) -> Cmd {
-    Cmd::new(use_, short).args(Args::Exact(1)).run(move |ctx| {
+fn get_sub(
+    use_: &str,
+    short: &str,
+    path: impl Fn(&str) -> String + Send + Sync + 'static,
+) -> Command {
+    command(use_, short).run(move |ctx| {
         let c = new_client(ctx)?;
         print_result(&c.list(&path(&path_escape(&ctx.args[0])), None)?)
     })
@@ -667,60 +614,57 @@ pub fn delete_expectations_help() -> String {
     )
 }
 
-fn expectations_get_cmd(name: &'static str, singular: &str) -> Cmd {
+fn expectations_get_cmd(name: &'static str, singular: &str) -> Command {
     get_sub(
         &format!("expectations <{singular}-id>"),
         &format!("Get {singular} expectations"),
         move |id| format!("{name}/{id}/expectations"),
     )
-    .long(expectations_help())
+    .long_about(expectations_help())
 }
 
-fn stage_expectations_cmd(name: &'static str, singular: &str) -> Cmd {
-    Cmd::new(name, format!("Read {singular} expectations"))
-        .pflag(config_flag())
-        .sub(expectations_get_cmd(name, singular))
+fn stage_expectations_cmd(name: &'static str, singular: &str) -> Command {
+    command(name, format!("Read {singular} expectations"))
+        .arg(config_flag())
+        .subcommand(expectations_get_cmd(name, singular))
 }
 
-fn expectations_write_cmd() -> Cmd {
+fn expectations_write_cmd() -> Command {
     let r = Resource {
         name: "expectations",
         singular: "expectation suite",
         ..Default::default()
     };
-    let mut set = create_cmd(&r);
-    set.use_ = "set".into();
-    set.short = "Create or replace a target's complete expectation definition".into();
-    set.long = set_expectations_help();
-    let mut del = delete_cmd("expectations", "expectation suite");
-    del.use_ = "delete <suite-id>".into();
-    del.long = delete_expectations_help();
-    Cmd::new("expectations", "Manage expectations")
-        .pflag(config_flag())
-        .sub(set)
-        .sub(del)
+    let set = create_cmd(&r)
+        .name("set")
+        .about("Create or replace a target's complete expectation definition")
+        .long_about(set_expectations_help());
+    let del = delete_cmd("expectations", "expectation suite")
+        .mut_arg("id", |a| a.value_name("suite-id"))
+        .long_about(delete_expectations_help());
+    command("expectations", "Manage expectations")
+        .arg(config_flag())
+        .subcommand(set)
+        .subcommand(del)
 }
 
 // ---------------------------------------------------------------- spaces
 
-fn spaces_cmd() -> Cmd {
+fn spaces_cmd() -> Command {
     let members_list = paging_flags(
-        Cmd::new("list <space-id>", "List a Space's members")
-            .args(Args::Exact(1))
-            .run(|ctx| {
-                let c = new_client(ctx)?;
-                let q = paged_query(ctx);
-                let path = format!("spaces/{}/members", path_escape(&ctx.args[0]));
-                print_result(&list_or_all(&c, &path, &q, ctx.bool("all"))?)
-            }),
+        command("list <space-id>", "List a Space's members").run(|ctx| {
+            let c = new_client(ctx)?;
+            let q = paged_query(ctx);
+            let path = format!("spaces/{}/members", path_escape(&ctx.args[0]));
+            print_result(&list_or_all(&c, &path, &q, ctx.value::<bool>("all"))?)
+        }),
         "maximum number of members to return",
     );
     let members_add = body_flags(
-        Cmd::new(
+        command(
             "add <space-id> <user-id>",
             "Add a Space member or update their role",
         )
-        .args(Args::Exact(2))
         .run(|ctx| {
             let c = new_client(ctx)?;
             let body = if !ctx.changed("role") {
@@ -728,7 +672,7 @@ fn spaces_cmd() -> Cmd {
             } else if raw_body_given(ctx) {
                 return Err(Error::msg("pass either --role or a JSON body, not both"));
             } else {
-                Obj::new().str("role", &ctx.str("role")).finish()
+                serde_json::to_vec(&json!({"role": ctx.str("role")}))?
             };
             let path = format!(
                 "spaces/{}/members/{}",
@@ -737,36 +681,30 @@ fn spaces_cmd() -> Cmd {
             );
             print_result(&c.replace(&path, &body, &[])?)
         })
-        .flag(Flag::new(
-            Kind::Str,
-            "role",
-            "member role: member, manager, or viewer",
-        )),
+        .arg(flag("role", "member role: member, manager, or viewer")),
     );
-    let members_remove = Cmd::new(
+    let members_remove = command(
         "remove <space-id> <user-id>",
         "Remove a member from a Space",
     )
-    .args(Args::Exact(2))
     .run(|ctx| {
         let c = new_client(ctx)?;
         let path = format!("spaces/{}/members", path_escape(&ctx.args[0]));
         print_result(&c.delete(&path, &ctx.args[1], &[])?)
     });
-    let members = Cmd::new("members", "Manage a Space's members")
-        .sub(members_add)
-        .sub(members_list)
-        .sub(members_remove);
+    let members = command("members", "Manage a Space's members")
+        .subcommand(members_add)
+        .subcommand(members_list)
+        .subcommand(members_remove);
 
     let trigger_get = get_sub("get <space-id>", "Get a Space's triage trigger", |id| {
         format!("spaces/{id}/trigger")
     });
     let trigger_update = body_flags(
-        Cmd::new(
+        command(
             "update <space-id>",
             "Update a Space's triage trigger from a JSON body",
         )
-        .args(Args::Exact(1))
         .run(|ctx| {
             let c = new_client(ctx)?;
             let body = read_body(ctx)?;
@@ -774,28 +712,27 @@ fn spaces_cmd() -> Cmd {
             print_result(&c.update(&res, "trigger", &body, &[])?)
         }),
     );
-    let trigger = Cmd::new("trigger", "Manage a Space's triage trigger")
-        .sub(trigger_get)
-        .sub(trigger_update);
+    let trigger = command("trigger", "Manage a Space's triage trigger")
+        .subcommand(trigger_get)
+        .subcommand(trigger_update);
 
     resource_cmd(&api_resource("spaces"))
-        .sub(members)
-        .sub(trigger)
-        .sub(usage_cmd("spaces"))
-        .sub(space_email_cmd())
+        .subcommand(members)
+        .subcommand(trigger)
+        .subcommand(usage_cmd("spaces"))
+        .subcommand(space_email_cmd())
 }
 
-fn space_email_cmd() -> Cmd {
-    let mut cmd = Cmd::new("email-addresses", "Manage a Space's email addresses");
+fn space_email_cmd() -> Command {
+    let mut cmd = command("email-addresses", "Manage a Space's email addresses");
     for action in ["get", "configure", "disable"] {
-        let (use_, n) = if action == "disable" {
-            ("disable <space-id> <local-part>".to_string(), 2)
+        let use_ = if action == "disable" {
+            "disable <space-id> <local-part>".to_string()
         } else {
-            (format!("{action} <space-id>"), 1)
+            format!("{action} <space-id>")
         };
-        let mut child = Cmd::new(use_, format!("{action} a Space's email addresses"))
-            .args(Args::Exact(n))
-            .run(move |ctx| {
+        let mut child =
+            command(use_, format!("{action} a Space's email addresses")).run(move |ctx| {
                 let c = new_client(ctx)?;
                 let body = if action == "configure" {
                     read_body(ctx)?
@@ -821,9 +758,9 @@ fn space_email_cmd() -> Cmd {
             child = body_flags(child);
         }
         if action != "get" {
-            child = child.flag(Flag::new(Kind::Str, "idempotency-key", IDEMPOTENCY_HELP));
+            child = child.arg(flag("idempotency-key", IDEMPOTENCY_HELP));
         }
-        cmd = cmd.sub(child);
+        cmd = cmd.subcommand(child);
     }
     cmd
 }
@@ -846,25 +783,24 @@ pub fn space_email_request(
 
 // ---------------------------------------------------------------- cases / usage
 
-fn usage_cmd(resource: &'static str) -> Cmd {
-    let mut c = get_sub("usage <id>", "Get all-time usage totals", move |id| format!("{resource}/{id}/usage")).long(
+fn usage_cmd(resource: &'static str) -> Command {
+    let mut c = get_sub("usage <id>", "Get all-time usage totals", move |id| format!("{resource}/{id}/usage")).long_about(
         "Get all-time usage totals. Metrics can arrive late, and costs in EUR can be incomplete or null.\nCase totals include descendants. Space usage requires owner or manager access.",
     );
     if resource == "spaces" {
-        let b = Cmd::new("breakdowns <space-id>", "Get all-time Space usage grouped by case, model, or agent")
-            .long("Get all-time Space usage groups in group-key order. Requires owner or manager access.\nCase groups can have different totals from Space usage. Omit --limit for all groups.")
-            .args(Args::Exact(1))
-            .flag(Flag::new(Kind::Str, "group-by", "group by case, model, or agent (required)"))
-            .flag(Flag::new(Kind::Int, "limit", "maximum groups to return (at least 1); omit for all groups"))
+        let b = command("breakdowns <space-id>", "Get all-time Space usage grouped by case, model, or agent")
+            .long_about("Get all-time Space usage groups in group-key order. Requires owner or manager access.\nCase groups can have different totals from Space usage. Omit --limit for all groups.")
+            .arg(flag("group-by", "group by case, model, or agent (required)"))
+            .arg(integer("limit", "maximum groups to return (at least 1); omit for all groups"))
             .run(|ctx| {
                 let group = ctx.str("group-by");
                 if !matches!(group.as_str(), "case" | "model" | "agent") {
                     return Err(Error::msg("--group-by must be case, model, or agent"));
                 }
-                let mut q = Query::new();
+                let mut q = Query::default();
                 q.set("group_by", group);
                 if ctx.changed("limit") {
-                    let l = ctx.int("limit");
+                    let l = ctx.value::<i64>("limit");
                     if l < 1 {
                         return Err(Error::msg("--limit must be at least 1"));
                     }
@@ -874,20 +810,19 @@ fn usage_cmd(resource: &'static str) -> Cmd {
                 let path = format!("spaces/{}/usage/breakdowns", path_escape(&ctx.args[0]));
                 print_result(&c.list(&path, Some(&q))?)
             });
-        c = c.sub(b);
+        c = c.subcommand_negates_reqs(true).subcommand(b);
     }
     c
 }
 
-fn recommendations_cmd(name: &'static str, max: i64, default: i64) -> Cmd {
-    Cmd::new(format!("{name} <case-id>"), format!("Get ranked {name} for a case"))
-        .long("Get ranked results without pagination. Scores are comparable only within this response,\nnot confidence estimates. Both commands use the containing root case.\nSimilar cases combine semantic and shared-object matches.")
-        .args(Args::Exact(1))
-        .flag(Flag::new(Kind::Int, "limit", format!("maximum ranked results (1–{max}); does not change scores")).def(&default.to_string()))
+fn recommendations_cmd(name: &'static str, max: i64, default: i64) -> Command {
+    command(format!("{name} <case-id>"), format!("Get ranked {name} for a case"))
+        .long_about("Get ranked results without pagination. Scores are comparable only within this response,\nnot confidence estimates. Both commands use the containing root case.\nSimilar cases combine semantic and shared-object matches.")
+        .arg(integer("limit", format!("maximum ranked results (1–{max}); does not change scores")).default_value(default.to_string()))
         .run(move |ctx| {
-            let mut q = Query::new();
+            let mut q = Query::default();
             if ctx.changed("limit") {
-                let l = ctx.int("limit");
+                let l = ctx.value::<i64>("limit");
                 if l < 1 || l > max {
                     return Err(Error::msg(format!("--limit must be between 1 and {max}")));
                 }
@@ -899,16 +834,16 @@ fn recommendations_cmd(name: &'static str, max: i64, default: i64) -> Cmd {
         })
 }
 
-fn cases_cmd() -> Cmd {
+fn cases_cmd() -> Command {
     resource_cmd(&api_resource("cases"))
-        .sub(usage_cmd("cases"))
-        .sub(get_sub(
+        .subcommand(usage_cmd("cases"))
+        .subcommand(get_sub(
             "stages <case-id>",
             "List all stages of a case in order, without pagination",
             |id| format!("cases/{id}/stages"),
         ))
-        .sub(recommendations_cmd("similar-cases", 30, 10))
-        .sub(recommendations_cmd("relevant-objects", 100, 20))
+        .subcommand(recommendations_cmd("similar-cases", 30, 10))
+        .subcommand(recommendations_cmd("relevant-objects", 100, 20))
 }
 
 // ---------------------------------------------------------------- agents / skills
@@ -928,31 +863,18 @@ pub fn set_agent_skill(
     } else {
         c.delete(&path, skill, h)?;
     }
-    let mut m = vec![
-        ("agent_id".to_string(), Vec::new()),
-        (
-            "equipped".to_string(),
-            if equip {
-                b"true".to_vec()
-            } else {
-                b"false".to_vec()
-            },
-        ),
-        ("skill_id".to_string(), Vec::new()),
-    ];
-    json::write_str(&mut m[0].1, agent.as_bytes(), true);
-    json::write_str(&mut m[2].1, skill.as_bytes(), true);
-    Ok(encode_sorted_map(m))
+    Ok(serde_json::to_vec(
+        &json!({"agent_id":agent, "equipped":equip, "skill_id":skill}),
+    )?)
 }
 
-fn agents_cmd() -> Cmd {
+fn agents_cmd() -> Command {
     let tools_list = get_sub("list <agent-id>", "List an Agent's assigned tools", |id| {
         format!("agents/{id}/tools")
     });
     let tools_replace = body_flags(
-        Cmd::new("replace <agent-id>", "Replace an Agent's assigned tools")
-            .long("Replace an Agent's assigned tools. For assistants, supply only custom tool IDs.\nExisting built-in tools remain assigned, including when tool_ids is empty.")
-            .args(Args::Exact(1))
+        command("replace <agent-id>", "Replace an Agent's assigned tools")
+            .long_about("Replace an Agent's assigned tools. For assistants, supply only custom tool IDs.\nExisting built-in tools remain assigned, including when tool_ids is empty.")
             .run(|ctx| {
                 let c = new_client(ctx)?;
                 let body = if !ctx.changed("tool-ids") {
@@ -960,26 +882,25 @@ fn agents_cmd() -> Cmd {
                 } else if raw_body_given(ctx) {
                     return Err(Error::msg("pass either --tool-ids or a JSON body, not both"));
                 } else {
-                    Obj::new().strs("tool_ids", Some(&ctx.slice("tool-ids"))).finish()
+                    serde_json::to_vec(&json!({"tool_ids":ctx.slice("tool-ids")}))?
                 };
                 let path = format!("agents/{}/tools", path_escape(&ctx.args[0]));
                 print_result(&c.replace(&path, &body, &[])?)
             })
-            .flag(Flag::new(Kind::Slice, "tool-ids", "Tool IDs to assign (repeatable)")),
+            .arg(list_flag("tool-ids", "Tool IDs to assign (repeatable)")),
     );
-    let tools = Cmd::new("tools", "Manage an Agent's assigned tools")
-        .sub(tools_list)
-        .sub(tools_replace);
-    let mut skills = Cmd::new("skills", "Manage an agent's skill assignments");
+    let tools = command("tools", "Manage an Agent's assigned tools")
+        .subcommand(tools_list)
+        .subcommand(tools_replace);
+    let mut skills = command("skills", "Manage an agent's skill assignments");
     for action in ["equip", "remove"] {
-        skills = skills.sub(
-            Cmd::new(
+        skills = skills.subcommand(
+            command(
                 format!("{action} <agent-id> <skill-id>"),
                 format!("{action} an agent skill assignment"),
             )
-            .long(SKILL_ASSIGNMENT_HELP)
-            .args(Args::Exact(2))
-            .flag(Flag::new(Kind::Str, "idempotency-key", IDEMPOTENCY_HELP))
+            .long_about(SKILL_ASSIGNMENT_HELP)
+            .arg(flag("idempotency-key", IDEMPOTENCY_HELP))
             .run(move |ctx| {
                 let c = new_client(ctx)?;
                 let h = idem_headers(ctx, true);
@@ -993,7 +914,9 @@ fn agents_cmd() -> Cmd {
             }),
         );
     }
-    resource_cmd(&api_resource("agents")).sub(tools).sub(skills)
+    resource_cmd(&api_resource("agents"))
+        .subcommand(tools)
+        .subcommand(skills)
 }
 
 pub const ANSWER_AGENT_REQUEST_HELP: &str = "Answer a pending agent request as the API key owner. Closes the request for everyone and resumes the agent. Send selected_option_ids and/or answer_text; binary and single_choice requests accept at most one option. Repeating the same answer returns the resolved request. Closed or obsolete requests return 409.";
@@ -1014,20 +937,19 @@ pub fn agent_request_answer_body() -> Resource {
     }
 }
 
-fn agent_requests_cmd() -> Cmd {
-    let mut cmd = resource_cmd(&api_resource("agent-requests")).long("Read and answer agent requests. List returns only pending requests in the API key owner's Inbox, newest first. Get can read requests in accessible cases and Odin chats.");
+fn agent_requests_cmd() -> Command {
+    let mut cmd = resource_cmd(&api_resource("agent-requests")).long_about("Read and answer agent requests. List returns only pending requests in the API key owner's Inbox, newest first. Get can read requests in accessible cases and Odin chats.");
     for action in ["answer", "dismiss"] {
         let help = if action == "answer" {
             ANSWER_AGENT_REQUEST_HELP
         } else {
             DISMISS_AGENT_REQUEST_HELP
         };
-        let mut child = Cmd::new(
+        let mut child = command(
             format!("{action} <id>"),
             format!("{action} an agent request"),
         )
-        .long(help)
-        .args(Args::Exact(1))
+        .long_about(help)
         .run(move |ctx| {
             let c = new_client(ctx)?;
             let body = if action == "answer" {
@@ -1041,42 +963,41 @@ fn agent_requests_cmd() -> Cmd {
         if action == "answer" {
             child = body_flags(field_flags(&agent_request_answer_body(), child, true));
         }
-        cmd = cmd.sub(child);
+        cmd = cmd.subcommand(child);
     }
     cmd
 }
 
-fn assistant_chats_cmd() -> Cmd {
+fn assistant_chats_cmd() -> Command {
     let r = Resource {
         name: "assistant-chats",
         singular: "assistant chat",
         ..Default::default()
     };
-    let create = Cmd::new("create", "Create an empty chat with your personal Odin assistant")
-        .long("Create an empty chat without a request body. Use the returned thread ID\nwith threads events and threads messages create. Assistant replies arrive asynchronously.")
-        .args(Args::None)
-        .flag(Flag::new(Kind::Str, "idempotency-key", IDEMPOTENCY_HELP))
+    let create = command("create", "Create an empty chat with your personal Odin assistant")
+        .long_about("Create an empty chat without a request body. Use the returned thread ID\nwith threads events and threads messages create. Assistant replies arrive asynchronously.")
+        .arg(flag("idempotency-key", IDEMPOTENCY_HELP))
         .run(|ctx| {
             let c = new_client(ctx)?;
             let h = idem_headers(ctx, true);
             print_result(&c.create("assistant-chats", &[], &hdrs(&h))?)
         });
-    let mut remove = delete_cmd("assistant-chats", "assistant chat");
-    remove.use_ = "delete <chat-id>".into();
-    remove.long = "Permanently delete your Odin chat and its thread. Use the chat ID, not the thread ID. Stops runs in progress. Missing, other users', and already deleted chats return 404.".into();
-    Cmd::new(
+    let remove = delete_cmd("assistant-chats", "assistant chat")
+        .mut_arg("id", |a| a.value_name("chat-id"))
+        .long_about("Permanently delete your Odin chat and its thread. Use the chat ID, not the thread ID. Stops runs in progress. Missing, other users', and already deleted chats return 404.");
+    command(
         "assistant-chats",
         "List, create, or delete chats with your personal Odin assistant",
     )
-    .pflag(config_flag())
-    .sub(list_cmd(&r))
-    .sub(create)
-    .sub(remove)
+    .arg(config_flag())
+    .subcommand(list_cmd(&r))
+    .subcommand(create)
+    .subcommand(remove)
 }
 
 // ---------------------------------------------------------------- databases
 
-fn databases_cmd() -> Cmd {
+fn databases_cmd() -> Command {
     let r = Resource {
         name: "databases",
         singular: "database",
@@ -1090,18 +1011,14 @@ fn databases_cmd() -> Cmd {
         ],
         ..Default::default()
     };
-    let mut list = list_cmd(&r);
-    if let Some(f) = list.flags.iter_mut().find(|f| f.name == "space-id") {
-        f.required = true;
-    }
-    let create = create_cmd(&r).long("Create a database or retrieve a compatible database with the same space-local key.\nUse --data, --file, or stdin to supply space_id, key, title, and the required\nnested initial schema (columns and row_key_column).");
-    let mut del = delete_cmd("databases", "database");
-    del.short = "Permanently delete a database and all its rows".into();
+    let list = list_cmd(&r).mut_arg("space-id", |arg| arg.required(true));
+    let create = create_cmd(&r).long_about("Create a database or retrieve a compatible database with the same space-local key.\nUse --data, --file, or stdin to supply space_id, key, title, and the required\nnested initial schema (columns and row_key_column).");
+    let del =
+        delete_cmd("databases", "database").about("Permanently delete a database and all its rows");
     let action = |use_: &str, short: &str, long: &str, suffix: &'static str| {
         body_flags(
-            Cmd::new(use_, short)
-                .long(long)
-                .args(Args::Exact(1))
+            command(use_, short)
+                .long_about(long.to_owned())
                 .run(move |ctx| {
                     let c = new_client(ctx)?;
                     let body = read_body(ctx)?;
@@ -1113,81 +1030,40 @@ fn databases_cmd() -> Cmd {
                 }),
         )
     };
-    Cmd::new("databases", "Create, list, inspect, write, and delete databases")
-        .pflag(config_flag())
-        .sub(list)
-        .sub(create)
-        .sub(del)
-        .sub(get_cmd("databases", "database").tap_short("Describe a database by ID without loading rows"))
-        .sub(action("query <id>", "Query a bounded page of database rows", "Query a bounded page of database rows. The JSON body must contain\nselected_columns and page_size, and may contain filters, sort, and cursor.", "query"))
-        .sub(action("aggregate <id>", "Calculate aggregate values for database rows", "Calculate aggregate values for database rows. The JSON body must contain\nexpressions and may contain up to five equality filters.", "aggregate"))
-        .sub(action("upsert <id>", "Add or fully replace database rows", "Add or fully replace database rows. The JSON body must contain\nexpected_revision and rows (up to 1,000 complete rows with their keys).\nFetch the schema and revision first. Omitted optional values become null.\nFor an exact retry, preserve the original expected_revision and rows.", "upsert"))
-        .sub(action("add-columns <id>", "Append optional columns to a database", "Append optional columns using expected_revision and an ordered columns array\nof name, type, and optional description values. Existing rows read as null\nin new columns. Existing columns and the row key cannot change.\nFor an exact retry, preserve the original revision and columns.", "columns"))
-}
-
-trait TapShort {
-    fn tap_short(self, s: &str) -> Self;
-}
-impl TapShort for Cmd {
-    fn tap_short(mut self, s: &str) -> Cmd {
-        self.short = s.into();
-        self
-    }
+    command("databases", "Create, list, inspect, write, and delete databases")
+        .arg(config_flag())
+        .subcommand(list)
+        .subcommand(create)
+        .subcommand(del)
+        .subcommand(get_cmd("databases", "database").about("Describe a database by ID without loading rows"))
+        .subcommand(action("query <id>", "Query a bounded page of database rows", "Query a bounded page of database rows. The JSON body must contain\nselected_columns and page_size, and may contain filters, sort, and cursor.", "query"))
+        .subcommand(action("aggregate <id>", "Calculate aggregate values for database rows", "Calculate aggregate values for database rows. The JSON body must contain\nexpressions and may contain up to five equality filters.", "aggregate"))
+        .subcommand(action("upsert <id>", "Add or fully replace database rows", "Add or fully replace database rows. The JSON body must contain\nexpected_revision and rows (up to 1,000 complete rows with their keys).\nFetch the schema and revision first. Omitted optional values become null.\nFor an exact retry, preserve the original expected_revision and rows.", "upsert"))
+        .subcommand(action("add-columns <id>", "Append optional columns to a database", "Append optional columns using expected_revision and an ordered columns array\nof name, type, and optional description values. Existing rows read as null\nin new columns. Existing columns and the row key cannot change.\nFor an exact retry, preserve the original revision and columns.", "columns"))
 }
 
 // ---------------------------------------------------------------- files / dictation / ingestions
 
 pub fn download_url(raw: &[u8], id: &str) -> Result<String, Error> {
-    let v = json::parse(raw).ok_or_else(|| Error::msg(go_unmarshal_error(raw)))?;
-    let url = match &v {
-        json::Value::Obj(_) => match v.get("download_url") {
-            Some(json::Value::Str(s)) => s.clone(),
-            Some(json::Value::Null) | None => String::new(),
-            Some(other) => {
-                return Err(Error::msg(format!(
-                    "json: cannot unmarshal {} into Go struct field .download_url of type string",
-                    other.go_kind()
-                )));
-            }
-        },
-        json::Value::Null => String::new(),
-        other => {
-            return Err(Error::msg(format!(
-                "json: cannot unmarshal {} into Go value of type struct {{ DownloadURL string \"json:\\\"download_url\\\"\" }}",
-                other.go_kind()
-            )));
-        }
-    };
-    if url.is_empty() {
-        return Err(Error::msg(format!("file {id} has no download_url")));
-    }
-    Ok(url)
-}
-
-pub fn go_unmarshal_error(raw: &[u8]) -> String {
-    if raw.trim_ascii().is_empty() {
-        "unexpected end of JSON input".into()
-    } else {
-        "invalid character in JSON input".into()
-    }
+    let file: Value = serde_json::from_slice(raw)?;
+    file["download_url"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| Error::msg(format!("file {id} has no download_url")))
 }
 
 pub fn create_out_file(path: &str) -> Result<std::fs::File, Error> {
     std::fs::File::create(path).map_err(crate::sys::path_err("open", path))
 }
 
-fn files_cmd() -> Cmd {
-    let upload = Cmd::new(
+fn files_cmd() -> Command {
+    let upload = command(
         "upload <path>",
         "Upload a file (optionally attached to a Space or Case)",
     )
-    .args(Args::Exact(1))
-    .flag(Flag::new(
-        Kind::Str,
-        "space-id",
-        "attach the file to a Space",
-    ))
-    .flag(Flag::new(Kind::Str, "case-id", "attach the file to a Case"))
+    .arg(flag("space-id", "attach the file to a Space"))
+    .arg(flag("case-id", "attach the file to a Case"))
     .run(|ctx| {
         let c = new_client(ctx)?;
         let (s, k) = (ctx.str("space-id"), ctx.str("case-id"));
@@ -1198,16 +1074,11 @@ fn files_cmd() -> Cmd {
             &[("space_id", &s), ("case_id", &k)],
         )?)
     });
-    let download = Cmd::new(
+    let download = command(
         "download <id>",
         "Download a file's bytes (to stdout, or --out)",
     )
-    .args(Args::Exact(1))
-    .flag(Flag::new(
-        Kind::Str,
-        "out",
-        "write to this path instead of stdout",
-    ))
+    .arg(flag("out", "write to this path instead of stdout"))
     .run(|ctx| {
         let c = new_client(ctx)?;
         let id = &ctx.args[0];
@@ -1222,18 +1093,11 @@ fn files_cmd() -> Cmd {
         }
         let mut f = create_out_file(&out)?;
         c.fetch_to(&url, &mut f)?;
-        print_result(
-            format!(
-                "{{\"id\":{},\"path\":{},\"status\":\"downloaded\"}}",
-                go_quote(id.as_bytes()),
-                go_quote(out.as_bytes())
-            )
-            .as_bytes(),
-        )
+        print_json(&json!({"id":id, "path":out, "status":"downloaded"}))
     });
     resource_cmd(&api_resource("files"))
-        .sub(upload)
-        .sub(download)
+        .subcommand(upload)
+        .subcommand(download)
 }
 
 pub const TRANSCRIBE_HELP: &str = "Transcribe one local audio clip (up to 25,000,000 bytes) with the organization's voice model and return {\"text\": ...}. The service does not store the audio or the transcript. Returns 403 dictation_unavailable when voice dictation is off or no voice model is set, 400 empty_audio, 413 audio_too_large, 415 unsupported_audio_type, 502 transcription_failed, and 504 transcription_timed_out.";
@@ -1242,16 +1106,6 @@ pub const LANGUAGES_HELP: &str =
     "up to five likely ISO 639-1 codes, most likely first; omit for automatic detection";
 pub const RECORDED_SECONDS_HELP: &str = "clip duration measured by the client, 0 to 86400 seconds";
 pub const DICTATION_THREAD_HELP: &str = "case conversation thread ID, used only for usage metrics";
-
-/// Go's `filepath.Ext`.
-fn ext(path: &str) -> &str {
-    let sep: &[char] = if cfg!(windows) { &['/', '\\'] } else { &['/'] };
-    let base_start = path.rfind(sep).map_or(0, |i| i + 1);
-    match path[base_start..].rfind('.') {
-        Some(i) => &path[base_start + i..],
-        None => "",
-    }
-}
 
 pub fn transcribe(
     c: &Client,
@@ -1262,19 +1116,22 @@ pub fn transcribe(
     thread: &str,
 ) -> Result<Vec<u8>, Error> {
     let ct = if content_type.is_empty() {
-        let t = match ext(path).to_lowercase().as_str() {
-            ".flac" => "audio/flac",
-            ".m4a" | ".mp4" | ".aac" => "audio/mp4",
-            ".mp3" => "audio/mpeg",
-            ".ogg" | ".oga" | ".opus" => "audio/ogg",
-            ".wav" => "audio/wav",
-            ".webm" => "audio/webm",
+        let ext = std::path::Path::new(path)
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default();
+        let t = match ext.to_ascii_lowercase().as_str() {
+            "flac" => "audio/flac",
+            "m4a" | "mp4" | "aac" => "audio/mp4",
+            "mp3" => "audio/mpeg",
+            "ogg" | "oga" | "opus" => "audio/ogg",
+            "wav" => "audio/wav",
+            "webm" => "audio/webm",
             _ => "",
         };
         if t.is_empty() {
             return Err(Error::msg(format!(
-                "cannot infer the audio type from {}; pass the content type",
-                go_quote(path.as_bytes())
+                "cannot infer the audio type from {path:?}; pass the content type"
             )));
         }
         t.to_string()
@@ -1282,7 +1139,7 @@ pub fn transcribe(
         content_type.to_string()
     };
     let f = std::fs::File::open(path).map_err(crate::sys::path_err("open", path))?;
-    let mut q = Query::new();
+    let mut q = Query::default();
     for l in langs {
         q.add("languages", l.clone());
     }
@@ -1296,32 +1153,33 @@ pub fn transcribe(
         "POST",
         "/dictation/transcriptions",
         Some(&q),
-        Some(f.into()),
+        Some(tokio::fs::File::from_std(f).into()),
         &ct,
         &[],
     )
 }
 
-fn dictation_cmd() -> Cmd {
-    let t = Cmd::new("transcribe <audio-path>", "Transcribe a local audio clip")
-        .long(TRANSCRIBE_HELP)
-        .args(Args::Exact(1))
-        .flag(Flag::new(Kind::Str, "content-type", CONTENT_TYPE_HELP))
-        .flag(Flag::new(
-            Kind::Slice,
+fn dictation_cmd() -> Command {
+    let t = command("transcribe <audio-path>", "Transcribe a local audio clip")
+        .long_about(TRANSCRIBE_HELP)
+        .arg(flag("content-type", CONTENT_TYPE_HELP))
+        .arg(list_flag(
             "languages",
             format!("{LANGUAGES_HELP} (repeatable)"),
         ))
-        .flag(Flag::new(
-            Kind::Float,
-            "recorded-seconds",
-            RECORDED_SECONDS_HELP,
-        ))
-        .flag(Flag::new(Kind::Str, "thread-id", DICTATION_THREAD_HELP))
+        .arg(
+            flag("recorded-seconds", RECORDED_SECONDS_HELP).value_parser(|s: &str| {
+                s.parse::<f64>()
+                    .ok()
+                    .filter(|v| v.is_finite())
+                    .ok_or("expected a finite number")
+            }),
+        )
+        .arg(flag("thread-id", DICTATION_THREAD_HELP))
         .run(|ctx| {
             let c = new_client(ctx)?;
             let secs = if ctx.changed("recorded-seconds") {
-                format_go_float(ctx.float("recorded-seconds"))
+                ctx.value::<f64>("recorded-seconds").to_string()
             } else {
                 String::new()
             };
@@ -1334,19 +1192,17 @@ fn dictation_cmd() -> Cmd {
                 &ctx.str("thread-id"),
             )?)
         });
-    Cmd::new("dictation", "Transcribe voice dictation")
-        .pflag(config_flag())
-        .sub(t)
+    command("dictation", "Transcribe voice dictation")
+        .arg(config_flag())
+        .subcommand(t)
 }
 
-fn case_ingestions_cmd() -> Cmd {
-    let create = Cmd::new(
+fn case_ingestions_cmd() -> Command {
+    let create = command(
         "create <manifest-path>",
         "Create a case ingestion from a JSONL manifest",
     )
-    .args(Args::Exact(1))
-    .flag(Flag::new(
-        Kind::Str,
+    .arg(flag(
         "space-id",
         "target Space ID for imported root cases (required)",
     ))
@@ -1363,63 +1219,49 @@ fn case_ingestions_cmd() -> Cmd {
             &[("space_id", &s)],
         )?)
     });
-    let get = get_cmd("case-ingestions", "case ingestion").tap_short("Get a case ingestion by ID");
+    let get = get_cmd("case-ingestions", "case ingestion").about("Get a case ingestion by ID");
     let errors = paging_flags(
-        Cmd::new("errors <id>", "List failed entries for a case ingestion")
-            .args(Args::Exact(1))
-            .run(|ctx| {
-                let c = new_client(ctx)?;
-                let q = paged_query(ctx);
-                let path = format!("case-ingestions/{}/errors", path_escape(&ctx.args[0]));
-                print_result(&list_or_all(&c, &path, &q, ctx.bool("all"))?)
-            }),
+        command("errors <id>", "List failed entries for a case ingestion").run(|ctx| {
+            let c = new_client(ctx)?;
+            let q = paged_query(ctx);
+            let path = format!("case-ingestions/{}/errors", path_escape(&ctx.args[0]));
+            print_result(&list_or_all(&c, &path, &q, ctx.value::<bool>("all"))?)
+        }),
         "maximum number of failed entries to return",
     );
-    Cmd::new("case-ingestions", "Import cases from JSONL manifests")
-        .pflag(config_flag())
-        .sub(create)
-        .sub(get)
-        .sub(errors)
+    command("case-ingestions", "Import cases from JSONL manifests")
+        .arg(config_flag())
+        .subcommand(create)
+        .subcommand(get)
+        .subcommand(errors)
 }
 
 // ---------------------------------------------------------------- users / threads / invocations
 
-fn users_cmd() -> Cmd {
-    resource_cmd(&api_resource("users")).sub(
-        Cmd::new("me", "Show the authenticated user")
-            .args(Args::None)
-            .run(|ctx| {
-                let c = new_client(ctx)?;
-                print_result(&c.get("users", "me")?)
-            }),
+fn users_cmd() -> Command {
+    resource_cmd(&api_resource("users")).subcommand(
+        command("me", "Show the authenticated user").run(|ctx| {
+            let c = new_client(ctx)?;
+            print_result(&c.get("users", "me")?)
+        }),
     )
 }
 
 pub fn thread_message_body_json(text: &str, file_ids: &[String]) -> Vec<u8> {
-    let o = Obj::new().str("text", text);
-    if file_ids.is_empty() {
-        o.finish()
-    } else {
-        o.strs("file_ids", Some(file_ids)).finish()
+    let mut body = json!({"text":text});
+    if !file_ids.is_empty() {
+        body["file_ids"] = json!(file_ids);
     }
+    body.to_string().into_bytes()
 }
 
-fn threads_cmd() -> Cmd {
+fn threads_cmd() -> Command {
     let get = get_cmd("threads", "thread");
-    let events = Cmd::new("events <id>", "List a thread's events")
-        .args(Args::Exact(1))
-        .flag(Flag::new(
-            Kind::Int,
-            "limit",
-            "maximum number of events to return",
-        ))
-        .flag(Flag::new(Kind::Str, "cursor", CURSOR_HELP))
-        .flag(Flag::new(
-            Kind::Str,
-            "direction",
-            "sort direction: asc or desc",
-        ))
-        .flag(Flag::new(Kind::Bool, "all", ALL_HELP))
+    let events = command("events <id>", "List a thread's events")
+        .arg(integer("limit", "maximum number of events to return"))
+        .arg(flag("cursor", CURSOR_HELP))
+        .arg(flag("direction", "sort direction: asc or desc"))
+        .arg(boolean("all", ALL_HELP))
         .run(|ctx| {
             let c = new_client(ctx)?;
             let mut q = paged_query(ctx);
@@ -1428,22 +1270,19 @@ fn threads_cmd() -> Cmd {
                 q.set("direction", d);
             }
             let path = format!("threads/{}/events", path_escape(&ctx.args[0]));
-            print_result(&list_or_all(&c, &path, &q, ctx.bool("all"))?)
+            print_result(&list_or_all(&c, &path, &q, ctx.value::<bool>("all"))?)
         });
     let create = body_flags(
-        Cmd::new("create <thread-id>", "Create a message in a thread")
-            .args(Args::Exact(1))
-            .flag(Flag::new(
-                Kind::Str,
+        command("create <thread-id>", "Create a message in a thread")
+            .arg(flag(
                 "text",
                 "message text (equivalent to --data '{\"text\":...}')",
             ))
-            .flag(Flag::new(
-                Kind::Slice,
+            .arg(list_flag(
                 "file-ids",
                 "File IDs to attach to the created thread event (repeatable)",
             ))
-            .flag(Flag::new(Kind::Str, "idempotency-key", IDEMPOTENCY_HELP))
+            .arg(flag("idempotency-key", IDEMPOTENCY_HELP))
             .run(|ctx| {
                 let c = new_client(ctx)?;
                 let (has_text, has_files) = (ctx.changed("text"), ctx.changed("file-ids"));
@@ -1463,88 +1302,41 @@ fn threads_cmd() -> Cmd {
                 print_result(&c.create(&path, &body, &hdrs(&h))?)
             }),
     );
-    Cmd::new("threads", "Inspect threads")
-        .pflag(config_flag())
-        .sub(get)
-        .sub(events)
-        .sub(Cmd::new("messages", "Manage thread messages").sub(create))
+    command("threads", "Inspect threads")
+        .arg(config_flag())
+        .subcommand(get)
+        .subcommand(events)
+        .subcommand(command("messages", "Manage thread messages").subcommand(create))
 }
 
-fn invocations_cmd() -> Cmd {
+fn invocations_cmd() -> Command {
     let steps = paging_flags(
-        Cmd::new("steps <id>", "List recorded steps for an invocation")
-            .long("List recorded steps in creation-time and ID order. Raw tool inputs and\noutputs may contain sensitive data. Thinking and reasoning content is withheld.\nFinal responses remain in thread messages; steps are not individual LLM turns.\nToken counts can arrive late or be null. Cache counts are included in input tokens.\nStep counts are allocated shares and may not sum to invocation totals. Costs are not exposed.")
-            .args(Args::Exact(1))
+        command("steps <id>", "List recorded steps for an invocation")
+            .long_about("List recorded steps in creation-time and ID order. Raw tool inputs and\noutputs may contain sensitive data. Thinking and reasoning content is withheld.\nFinal responses remain in thread messages; steps are not individual LLM turns.\nToken counts can arrive late or be null. Cache counts are included in input tokens.\nStep counts are allocated shares and may not sum to invocation totals. Costs are not exposed.")
             .run(|ctx| {
                 let c = new_client(ctx)?;
                 let q = paged_query(ctx);
                 let path = format!("invocations/{}/steps", path_escape(&ctx.args[0]));
-                print_result(&list_or_all(&c, &path, &q, ctx.bool("all"))?)
+                print_result(&list_or_all(&c, &path, &q, ctx.value::<bool>("all"))?)
             }),
         "maximum number of steps to return",
     );
-    Cmd::new(
+    command(
         "invocations",
         "Inspect agent executions discovered through thread events",
     )
-    .pflag(config_flag())
-    .sub(get_cmd("invocations", "invocation"))
-    .sub(steps)
+    .arg(config_flag())
+    .subcommand(get_cmd("invocations", "invocation"))
+    .subcommand(steps)
 }
 
 // ---------------------------------------------------------------- auth / config / version
 
-fn org_slug_from_user(user: &[u8]) -> Result<String, Error> {
-    let parse_err = |m: String| Error::msg(format!("parse /users/me response: {m}"));
-    let v = json::parse(user).ok_or_else(|| parse_err(go_unmarshal_error(user)))?;
-    let org = match &v {
-        json::Value::Obj(m) => m
-            .iter()
-            .rev()
-            .find(|(k, _)| k == "organization")
-            .or_else(|| {
-                m.iter()
-                    .rev()
-                    .find(|(k, _)| k.eq_ignore_ascii_case("organization"))
-            })
-            .map(|(_, v)| v),
-        json::Value::Null => None,
-        other => {
-            return Err(parse_err(format!(
-                "json: cannot unmarshal {} into Go value of type struct {{ Organization struct {{ Slug string \"json:\\\"slug\\\"\" }} \"json:\\\"organization\\\"\" }}",
-                other.go_kind()
-            )));
-        }
-    };
-    let slug = match org {
-        Some(json::Value::Obj(m)) => match m
-            .iter()
-            .rev()
-            .find(|(k, _)| k == "slug")
-            .or_else(|| m.iter().rev().find(|(k, _)| k.eq_ignore_ascii_case("slug")))
-            .map(|(_, v)| v)
-        {
-            Some(json::Value::Str(s)) => s.clone(),
-            Some(json::Value::Null) | None => String::new(),
-            Some(o) => {
-                return Err(parse_err(format!(
-                    "json: cannot unmarshal {} into Go struct field .organization.slug of type string",
-                    o.go_kind()
-                )));
-            }
-        },
-        Some(json::Value::Null) | None => String::new(),
-        Some(o) => {
-            return Err(parse_err(format!(
-                "json: cannot unmarshal {} into Go struct field .organization of type struct {{ Slug string \"json:\\\"slug\\\"\" }}",
-                o.go_kind()
-            )));
-        }
-    };
-    if slug.is_empty() {
-        return Err(Error::msg("no organization in /users/me response"));
-    }
-    Ok(slug)
+fn org_slug_from_user(user: &Value) -> Result<&str, Error> {
+    user["organization"]["slug"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| Error::msg("no organization in /users/me response"))
 }
 
 fn token_page_url(base: &str, org: &str) -> String {
@@ -1557,7 +1349,7 @@ fn token_page_url(base: &str, org: &str) -> String {
 }
 
 fn read_api_key(base: &str, org: &str) -> Result<String, Error> {
-    let tty = crate::sys::stdin_is_tty();
+    let tty = std::io::stdin().is_terminal();
     if !tty {
         let data = crate::sys::read_all_stdin().map_err(Error::from)?;
         let key = String::from_utf8_lossy(&data).trim().to_string();
@@ -1584,16 +1376,15 @@ fn read_api_key(base: &str, org: &str) -> Result<String, Error> {
     )))
 }
 
-fn auth_cmd() -> Cmd {
-    let login = Cmd::new("login [instance]", "Store an API key for an instance")
-        .long("Store an API key for an instance.\n\nDefaults to app.interloom.com. To target another instance, pass it as an\nargument or via --config-name: a short name (dev), a host (dev.interloom.com),\nor a local address (localhost:8080, always http).\n\nEach config is identified by host and organization, so the same host can\nhold several organizations side by side (e.g. app-acme, app-beta).\n\nThe API key is never read from a flag: pipe it via stdin, set INTERLOOM_API_KEY,\nor paste it when prompted. When prompting, the instance's personal-tokens page\nis opened in your browser so you can create a key; pass --organization-slug to\nopen that organization's page (/<slug>/personal-tokens).")
-        .args(Args::Max(1))
-        .flag(Flag::new(Kind::Str, "organization-slug", "organization slug used to scope the token-creation page opened in the browser"))
+fn auth_cmd() -> Command {
+    let login = command("login [instance]", "Store an API key for an instance")
+        .long_about("Store an API key for an instance.\n\nDefaults to app.interloom.com. To target another instance, pass it as an\nargument or via --config-name: a short name (dev), a host (dev.interloom.com),\nor a local address (localhost:8080, always http).\n\nEach config is identified by host and organization, so the same host can\nhold several organizations side by side (e.g. app-acme, app-beta).\n\nThe API key is never read from a flag: pipe it via stdin, set INTERLOOM_API_KEY,\nor paste it when prompted. When prompting, the instance's personal-tokens page\nis opened in your browser so you can create a key; pass --organization-slug to\nopen that organization's page (/<slug>/personal-tokens).")
+        .arg(flag("organization-slug", "organization slug used to scope the token-creation page opened in the browser"))
         .run(|ctx| {
             let input = if let Some(a) = ctx.args.first() {
                 a.clone()
-            } else if !config_name(ctx).is_empty() {
-                config_name(ctx)
+            } else if !ctx.str("config-name").is_empty() {
+                ctx.str("config-name")
             } else {
                 "app.interloom.com".into()
             };
@@ -1602,157 +1393,126 @@ fn auth_cmd() -> Cmd {
             let c = Client::new(&base, &key)?;
             let user = match c.get("users", "me") {
                 Ok(u) => u,
-                Err(e) if e.is_auth() => return Err(Error::msg(format!("authentication failed for {base}: invalid API key"))),
+                Err(Error::Api {status:401 | 403, ..}) => return Err(Error::msg(format!("authentication failed for {base}: invalid API key"))),
                 Err(e @ Error::Api { .. }) => return Err(e),
-                Err(e) => return Err(Error::msg(format!("could not reach {base}: {}", e.text()))),
+                Err(e) => return Err(Error::msg(format!("could not reach {base}: {e}"))),
             };
+            let user = serde_json::from_slice(&user)?;
             let org = org_slug_from_user(&user)?;
-            let name = config::name(&host, &org);
-            config::save_config(&name, &config::Config { api_key: key, base_url: base.clone(), organization_slug: org.clone() })?;
+            let name = config::name(&host, org);
+            config::save_config(&name, &config::Config { api_key: key, base_url: base.clone(), organization_slug: org.into() })?;
             config::set_current_config_name(&name)?;
-            eprintln!("Logged in to {base} as organization {} (config {}) and set as current.", go_quote(org.as_bytes()), go_quote(name.as_bytes()));
-            print_result(
-                format!(
-                    "{{\"config_name\":{},\"base_url\":{},\"organization_slug\":{},\"status\":\"authenticated\"}}",
-                    go_quote(name.as_bytes()),
-                    go_quote(base.as_bytes()),
-                    go_quote(org.as_bytes())
-                )
-                .as_bytes(),
-            )
+            eprintln!("Logged in to {base} as organization {org:?} (config {name:?}) and set as current.");
+            print_json(&json!({"config_name":name,"base_url":base,"organization_slug":org,"status":"authenticated"}))
         });
-    let status = Cmd::new("status", "Verify the current credentials and show the authenticated user").args(Args::None).run(|ctx| {
-        let r = config::resolve(&config_name(ctx), &base_url_flag(ctx))?;
+    let status = command(
+        "status",
+        "Verify the current credentials and show the authenticated user",
+    )
+    .run(|ctx| {
+        let r = config::resolve(&ctx.str("config-name"), &ctx.str("base-url"))?;
         let c = Client::new(&r.base_url, &r.api_key)?;
-        let user = c.get("users", "me")?;
+        let user: Value = serde_json::from_slice(&c.get("users", "me")?)?;
         if !r.config_name.is_empty()
             && let Ok(mut cfg) = config::load_config(&r.config_name)
-                && cfg.organization_slug.is_empty()
-                    && let Ok(slug) = org_slug_from_user(&user) {
-                        cfg.organization_slug = slug;
-                        let _ = config::save_config(&r.config_name, &cfg);
-                    }
-        if !user.trim_ascii().is_empty() && !json::valid(&user) {
-            return Err(Error::msg("json: error calling MarshalJSON for type json.RawMessage: invalid character in JSON input"));
+            && cfg.organization_slug.is_empty()
+            && let Ok(slug) = org_slug_from_user(&user)
+        {
+            cfg.organization_slug = slug.into();
+            let _ = config::save_config(&r.config_name, &cfg);
         }
-        let out = Obj::new().str("config_name", &r.config_name).str("base_url", &r.base_url).str("status", "ok").raw("user", &user).finish();
-        print_result(&out)
+        print_json(
+            &json!({"config_name":r.config_name,"base_url":r.base_url,"status":"ok","user":user}),
+        )
     });
-    Cmd::new("auth", "Manage authentication")
-        .pflag(config_flag())
-        .sub(login)
-        .sub(status)
+    command("auth", "Manage authentication")
+        .arg(config_flag())
+        .subcommand(login)
+        .subcommand(status)
 }
 
-fn config_cmd() -> Cmd {
-    let list = Cmd::new("list", "List saved configs")
-        .args(Args::None)
-        .run(|_| {
-            let names = config::list_configs()?;
-            let current = config::current_config_name();
-            let mut items = b"[".to_vec();
-            for (i, n) in names.iter().enumerate() {
-                if i > 0 {
-                    items.push(b',');
-                }
-                let cfg = config::load_lenient(n);
-                let mut o = Obj::new().str("name", n).str("base_url", &cfg.base_url);
-                if !cfg.organization_slug.is_empty() {
-                    o = o.str("organization_slug", &cfg.organization_slug);
-                }
-                items.extend(o.bool("current", *n == current).finish());
-            }
-            items.push(b']');
-            print_result(
-                &Obj::new()
-                    .str("current", &current)
-                    .raw("configs", &items)
-                    .finish(),
-            )
-        });
-    let use_ = Cmd::new("use <config>", "Set the current config (no API key needed)")
-        .args(Args::Exact(1))
-        .run(|ctx| {
-            let name = &ctx.args[0];
-            let cfg = config::load_config(name).map_err(|_| {
-                Error::msg(format!(
-                    "config {} not found: run `interloom auth login {name}`",
-                    go_quote(name.as_bytes())
-                ))
-            })?;
-            config::set_current_config_name(name)?;
-            let mut o = Obj::new()
-                .str("config", name)
-                .str("base_url", &cfg.base_url);
-            if !cfg.organization_slug.is_empty() {
-                o = o.str("organization_slug", &cfg.organization_slug);
-            }
-            print_result(&o.str("status", "current").finish())
-        });
-    let current = Cmd::new("current", "Print the current config").args(Args::None).run(|_| {
+fn config_summary(key: &str, name: &str, cfg: &config::Config) -> Value {
+    let mut item = json!({(key):name, "base_url":cfg.base_url});
+    if !cfg.organization_slug.is_empty() {
+        item["organization_slug"] = json!(cfg.organization_slug);
+    }
+    item
+}
+
+fn config_cmd() -> Command {
+    let list = command("list", "List saved configs").run(|_| {
+        let names = config::list_configs()?;
+        let current = config::current_config_name();
+        let configs: Vec<_> = names
+            .iter()
+            .map(|name| {
+                let cfg = config::load_config(name).unwrap_or_default();
+                let mut item = config_summary("name", name, &cfg);
+                item["current"] = Value::Bool(name == &current);
+                item
+            })
+            .collect();
+        print_json(&json!({"current":current, "configs":configs}))
+    });
+    let use_ = command("use <config>", "Set the current config (no API key needed)").run(|ctx| {
+        let name = &ctx.args[0];
+        let cfg = config::load_config(name).map_err(|_| {
+            Error::msg(format!(
+                "config {name:?} not found: run `interloom auth login {name}`"
+            ))
+        })?;
+        config::set_current_config_name(name)?;
+        let mut item = config_summary("config", name, &cfg);
+        item["status"] = json!("current");
+        print_json(&item)
+    });
+    let current = command("current", "Print the current config").run(|_| {
         let name = config::current_config_name();
         if name.is_empty() {
-            return Err(Error::msg("no current config: run `interloom auth login` or `interloom config use <config>`"));
+            return Err(Error::msg(
+                "no current config: run `interloom auth login` or `interloom config use <config>`",
+            ));
         }
-        let cfg = config::load_lenient(&name);
-        let mut o = Obj::new().str("config", &name).str("base_url", &cfg.base_url);
-        if !cfg.organization_slug.is_empty() {
-            o = o.str("organization_slug", &cfg.organization_slug);
-        }
-        print_result(&o.finish())
+        print_json(&config_summary(
+            "config",
+            &name,
+            &config::load_config(&name)?,
+        ))
     });
-    let delete = Cmd::new(
+    let delete = command(
         "delete <config>",
         "Remove a saved config (does not revoke the API key)",
     )
-    .args(Args::Exact(1))
     .run(|ctx| {
         let name = &ctx.args[0];
-        if let Err((not_found, e)) = config::delete_config(name) {
-            return Err(if not_found {
-                Error::msg(format!("config {} not found", go_quote(name.as_bytes())))
-            } else {
-                e
-            });
-        }
-        print_result(
-            format!(
-                "{{\"config\":{},\"status\":\"deleted\"}}",
-                go_quote(name.as_bytes())
-            )
-            .as_bytes(),
-        )
+        config::delete_config(name)?;
+        print_json(&json!({"config":name,"status":"deleted"}))
     });
-    Cmd::new("config", "Manage saved configs")
-        .sub(list)
-        .sub(use_)
-        .sub(current)
-        .sub(delete)
+    command("config", "Manage saved configs")
+        .subcommand(list)
+        .subcommand(use_)
+        .subcommand(current)
+        .subcommand(delete)
 }
 
-fn tui_cmd() -> Cmd {
+pub fn tui_cmd() -> Command {
     const NOTICE: &str = "The TUI was removed. To use it, install version 0.34.0 with this command: npm install -g @interloom/cli@0.34.0";
-    let mut cmd = Cmd::new("tui", NOTICE)
-        .flag(Flag::new(Kind::Str, "config-name", "name of the config to use").short(b'c'))
-        .run(|_| Err(Error::msg(NOTICE)));
-    cmd.hidden = true;
-    cmd
+    command("tui", NOTICE)
+        .hide(true)
+        .arg(flag("config-name", "name of the config to use").short('c'))
+        .run(|_| Err(Error::msg(NOTICE)))
 }
 
-fn version_cmd() -> Cmd {
-    Cmd::new("version", "Print the CLI version")
-        .args(Args::None)
-        .run(|_| {
-            print_result(format!("{{\"version\":{}}}", go_quote(version().as_bytes())).as_bytes())
-        })
+fn version_cmd() -> Command {
+    command("version", "Print the CLI version").run(|_| print_json(&json!({"version":version()})))
 }
 
 // ---------------------------------------------------------------- root
 
-pub fn root(first: Option<&str>) -> Cmd {
+pub fn root(first: Option<&str>) -> Command {
     // A direct command needs only its own subtree. Help, completion, global
     // flags and unknown commands need the full tree for lookup and suggestions.
-    type CommandBuilder = (&'static str, fn() -> Cmd);
+    type CommandBuilder = (&'static str, fn() -> Command);
     const COMMANDS: &[CommandBuilder] = &[
         ("auth", auth_cmd),
         ("config", config_cmd),
@@ -1783,16 +1543,17 @@ pub fn root(first: Option<&str>) -> Cmd {
         ("threads", threads_cmd),
         ("invocations", invocations_cmd),
         ("mcp", crate::mcp::mcp_cmd),
-        ("tui", tui_cmd),
         ("version", version_cmd),
     ];
-    let mut root = Cmd::new("interloom", "Interloom CLI — manage spaces, cases, notes, files and more")
-        .long("interloom is an agent-first command line interface for the Interloom REST API.\nOutput is JSON by default; errors are a JSON envelope on stderr with stable exit codes.")
-        .pflag(Flag::new(Kind::Str, "base-url", "override the API base URL"))
-        .pflag(Flag::new(Kind::Str, "output", "output format: json").short(b'o').def("json"));
+    let root = command("interloom", "Interloom CLI — manage spaces, cases, notes, files and more")
+        .bin_name("interloom")
+        .args_override_self(true)
+        .long_about("interloom is an agent-first command line interface for the Interloom REST API.\nOutput is JSON by default; errors are a JSON envelope on stderr with stable exit codes.")
+        .arg(flag("base-url", "override the API base URL").global(true))
+        .arg(flag("output", "output format: json").short('o').default_value("json").global(true));
     if let Some((_, build)) = COMMANDS.iter().find(|(name, _)| Some(*name) == first) {
-        return root.sub(build());
+        return root.subcommand(build());
     }
-    root.subs.extend(COMMANDS.iter().map(|(_, build)| build()));
-    root
+    root.subcommands(COMMANDS.iter().map(|(_, build)| build()))
+        .subcommand(crate::cli::completion_cmd())
 }

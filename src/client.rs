@@ -1,18 +1,58 @@
-//! Resource-agnostic transport over the Interloom public REST API, a port of
-//! the Go `internal/client` package. Responses pass through as raw bytes.
+//! HTTP transport for the Interloom public REST API.
 
 use crate::error::Error;
-use crate::goutil::{Query, path_escape};
-use crate::json;
-use reqwest::{Url, blocking};
-use std::io::Read;
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
+use reqwest::Url;
+use serde::Deserialize;
+use serde_json::{Value, json};
 use std::net::IpAddr;
+use std::sync::Arc;
 use std::time::Duration;
+use tokio::runtime::Runtime;
+use tokio_util::sync::CancellationToken;
+
+pub fn path_escape(id: &str) -> String {
+    const SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
+        .remove(b'-')
+        .remove(b'_')
+        .remove(b'.')
+        .remove(b'~')
+        .remove(b'$')
+        .remove(b'&')
+        .remove(b'+')
+        .remove(b':')
+        .remove(b'=')
+        .remove(b'@');
+    utf8_percent_encode(id, SEGMENT).to_string()
+}
+
+#[derive(Clone, Default)]
+pub struct Query(std::collections::BTreeMap<String, Vec<String>>);
+
+impl Query {
+    pub fn set(&mut self, key: &str, value: impl Into<String>) {
+        self.0.insert(key.into(), vec![value.into()]);
+    }
+
+    pub fn add(&mut self, key: &str, value: String) {
+        self.0.entry(key.into()).or_default().push(value);
+    }
+
+    pub fn get(&self, key: &str) -> &str {
+        self.0
+            .get(key)
+            .and_then(|values| values.first())
+            .map_or("", String::as_str)
+    }
+}
 
 const API_PREFIX: &str = "/api/v1/public";
 
+#[derive(Clone)]
 pub struct Client {
-    agent: blocking::Client,
+    agent: reqwest::Client,
+    pub runtime: Arc<Runtime>,
+    cancellation: CancellationToken,
     base_url: String,
     api_key: String,
 }
@@ -71,7 +111,7 @@ fn bypass_proxy(url: &Url, exclusions: &str) -> bool {
     })
 }
 
-fn agent() -> Result<blocking::Client, Error> {
+fn agent() -> Result<reqwest::Client, Error> {
     let http = proxy_env("HTTP_PROXY");
     let https = proxy_env("HTTPS_PROXY");
     let all = proxy_env("ALL_PROXY");
@@ -90,291 +130,57 @@ fn agent() -> Result<blocking::Client, Error> {
     // Keep the ring provider for the cross-compiled release targets.
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
-    blocking::Client::builder()
+    reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
         .referer(false)
-        .user_agent("Go-http-client/1.1")
+        .user_agent(format!("interloom/{}", crate::commands::version()))
         .proxy(proxy)
         .build()
         .map_err(|e| Error::msg(e.to_string()))
-}
-
-/// Go capitalizes the method in transport errors (`Get "url": ...`).
-fn go_method(m: &str) -> String {
-    let mut s = m[..1].to_string();
-    s.push_str(&m[1..].to_lowercase());
-    s
-}
-
-fn host_port(url: &str) -> String {
-    let rest = url.split_once("://").map_or(url, |(_, r)| r);
-    let auth = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let auth = auth.rsplit_once('@').map_or(auth, |(_, a)| a);
-    let has_port = if auth.starts_with('[') {
-        auth.contains("]:")
-    } else {
-        auth.contains(':')
-    };
-    if has_port {
-        auth.to_string()
-    } else if url.starts_with("https") {
-        format!("{auth}:443")
-    } else {
-        format!("{auth}:80")
-    }
-}
-
-/// The " on <server>" part of Go's pure resolver error on Linux: the first
-/// nameserver in /etc/resolv.conf, or Go's default when there is none.
-fn dns_server() -> String {
-    if !cfg!(target_os = "linux") {
-        return String::new();
-    }
-    let conf = std::fs::read_to_string("/etc/resolv.conf").unwrap_or_default();
-    let ns = conf
-        .lines()
-        .filter_map(|l| l.trim().strip_prefix("nameserver"))
-        .find_map(|r| {
-            r.split_whitespace()
-                .next()
-                .filter(|_| r.starts_with([' ', '\t']))
-        });
-    match ns {
-        Some(ip) if ip.contains(':') => format!(" on [{ip}]:53"),
-        Some(ip) => format!(" on {ip}:53"),
-        None => " on [::1]:53".into(),
-    }
-}
-
-/// The URL checks that Go's `http.NewRequest` and `Client.Do` make before
-/// they dial: `url.Parse` scheme rules and the http/https scheme check.
-fn check_url(method: &str, url: &str) -> Result<(), Error> {
-    let parse = |why: &str| {
-        Err(Error::msg(format!(
-            "parse {}: {why}",
-            json::go_quote(url.as_bytes())
-        )))
-    };
-    let mut scheme = "";
-    for (i, c) in url.char_indices() {
-        match c {
-            'a'..='z' | 'A'..='Z' => {}
-            '0'..='9' | '+' | '-' | '.' if i > 0 => {}
-            ':' if i == 0 => return parse("missing protocol scheme"),
-            ':' => {
-                scheme = &url[..i];
-                break;
-            }
-            _ => break,
-        }
-    }
-    if scheme.is_empty() {
-        let first = url.split(['/', '?', '#']).next().unwrap_or("");
-        if first.contains(':') {
-            return parse("first path segment in URL cannot contain colon");
-        }
-    }
-    let lower = scheme.to_ascii_lowercase();
-    let rest = &url[scheme.len() + 1.min(scheme.len())..];
-    let authority = rest
-        .strip_prefix("//")
-        .map(|r| r.split(['/', '?', '#']).next().unwrap_or(""));
-    let host = authority.map(|a| a.rsplit_once('@').map_or(a, |(_, h)| h));
-    let mut port = "";
-    if let Some(h) = host {
-        let hostname = if let Some(inner) = h.strip_prefix('[') {
-            let Some(end) = inner.find(']') else {
-                return parse("missing ']' in host");
-            };
-            port = &inner[end + 1..];
-            &inner[..end]
-        } else {
-            let (name, p) = h.rsplit_once(':').map_or((h, ""), |(n, p)| (n, p));
-            if h.contains(':') {
-                port = &h[name.len()..];
-            } else {
-                port = p;
-            }
-            name
-        };
-        if !port.is_empty() {
-            let digits = port.strip_prefix(':').unwrap_or(port);
-            if !port.starts_with(':') || !digits.bytes().all(|b| b.is_ascii_digit()) {
-                return parse(&format!(
-                    "invalid port {} after host",
-                    json::go_quote(port.as_bytes())
-                ));
-            }
-        }
-        let bad = hostname.chars().find(|c| {
-            !(c.is_ascii_alphanumeric() || "-._~!$&'()*+,;=:<>\"%".contains(*c)) && c.is_ascii()
-        });
-        if let Some(c) = bad {
-            return parse(&format!(
-                "invalid character {} in host name",
-                json::go_quote(c.to_string().as_bytes())
-            ));
-        }
-    }
-    if lower != "http" && lower != "https" {
-        return Err(Error::msg(format!(
-            "{} {}: unsupported protocol scheme {}",
-            go_method(method),
-            json::go_quote(url.as_bytes()),
-            json::go_quote(lower.as_bytes())
-        )));
-    }
-    let verb = go_method(method);
-    let quoted = json::go_quote(url.as_bytes());
-    if host.is_none_or(|h| h.is_empty()) {
-        return Err(Error::msg(format!(
-            "{verb} {quoted}: http: no Host in request URL"
-        )));
-    }
-    let digits = port.trim_start_matches(':');
-    if !digits.is_empty() && digits.parse::<u32>().map_or(true, |n| n > 65535) {
-        return Err(Error::msg(format!(
-            "{verb} {quoted}: dial tcp: address {digits}: invalid port"
-        )));
-    }
-    Ok(())
-}
-
-/// Go's crypto/tls texts for the handshake failures users meet.
-fn tls_text(e: &rustls::Error, hp: &str) -> String {
-    use rustls::CertificateError as C;
-    const V: &str = "tls: failed to verify certificate: x509: ";
-    match e {
-        rustls::Error::InvalidMessage(_) | rustls::Error::InappropriateMessage { .. } => {
-            "tls: first record does not look like a TLS handshake".into()
-        }
-        rustls::Error::InvalidCertificate(c) => match c {
-            C::UnknownIssuer | C::BadSignature => {
-                format!("{V}certificate signed by unknown authority")
-            }
-            C::ExpiredContext { time, not_after } => format!(
-                "{V}certificate has expired or is not yet valid: current time {} is after {}",
-                rfc3339(time.as_secs()),
-                rfc3339(not_after.as_secs())
-            ),
-            C::NotValidYetContext { time, not_before } => format!(
-                "{V}certificate has expired or is not yet valid: current time {} is before {}",
-                rfc3339(time.as_secs()),
-                rfc3339(not_before.as_secs())
-            ),
-            C::Expired | C::NotValidYet => {
-                format!("{V}certificate has expired or is not yet valid")
-            }
-            C::NotValidForNameContext { presented, .. } if !presented.is_empty() => {
-                let host = hp.rsplit_once(':').map_or(hp, |(h, _)| h);
-                let names: Vec<&str> = presented
-                    .iter()
-                    .map(|n| {
-                        n.split_once("(\"")
-                            .map_or(n.as_str(), |(_, r)| r.trim_end_matches("\")"))
-                    })
-                    .collect();
-                format!(
-                    "{V}certificate is valid for {}, not {host}",
-                    names.join(", ")
-                )
-            }
-            C::NotValidForName | C::NotValidForNameContext { .. } => {
-                let host = hp.rsplit_once(':').map_or(hp, |(h, _)| h);
-                format!("{V}certificate is not valid for {host}")
-            }
-            C::Revoked => format!("{V}certificate is revoked"),
-            other => format!("{V}{other:?}"),
-        },
-        other => format!("tls: {other}"),
-    }
-}
-
-/// Formats Unix seconds as Go's `time.RFC3339` in UTC.
-fn rfc3339(secs: u64) -> String {
-    let days = (secs / 86_400) as i64;
-    let rem = secs % 86_400;
-    // Howard Hinnant's civil_from_days.
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    format!(
-        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
-        rem / 3600,
-        rem / 60 % 60,
-        rem % 60
-    )
-}
-
-/// Approximates Go's `*url.Error` text for a transport failure.
-fn transport_error(method: &str, url: &str, e: reqwest::Error) -> Error {
-    use std::error::Error as _;
-    let hp = host_port(url);
-    let mut cause = e.source();
-    let mut io = None;
-    while let Some(err) = cause {
-        if let Some(inner) = err.downcast_ref::<std::io::Error>() {
-            io = Some(inner);
-        }
-        cause = err.source();
-    }
-    let reason = if e.is_timeout() {
-        "context deadline exceeded (Client.Timeout exceeded while awaiting headers)".into()
-    } else if e.is_redirect() {
-        "stopped after 10 redirects".into()
-    } else if let Some(io) = io {
-        match io.kind() {
-            std::io::ErrorKind::ConnectionRefused => {
-                format!("dial tcp {hp}: connect: connection refused")
-            }
-            std::io::ErrorKind::TimedOut => format!("dial tcp {hp}: i/o timeout"),
-            std::io::ErrorKind::UnexpectedEof => "EOF".into(),
-            _ if io
-                .get_ref()
-                .and_then(|e| e.downcast_ref::<rustls::Error>())
-                .is_some() =>
-            {
-                tls_text(io.get_ref().unwrap().downcast_ref().unwrap(), &hp)
-            }
-            _ if io.to_string().starts_with("failed to lookup address") => {
-                let host = hp
-                    .rsplit_once(':')
-                    .map_or(hp.as_str(), |(h, _)| h)
-                    .trim_matches(['[', ']']);
-                format!("dial tcp: lookup {host}{}: no such host", dns_server())
-            }
-            _ => crate::sys::io_error_text(io, None),
-        }
-    } else {
-        e.without_url().to_string()
-    };
-    Error::msg(format!(
-        "{} {}: {reason}",
-        go_method(method),
-        json::go_quote(url.as_bytes())
-    ))
 }
 
 impl Client {
     pub fn new(base_url: &str, api_key: &str) -> Result<Client, Error> {
         Ok(Client {
             agent: agent()?,
+            runtime: Arc::new(
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()?,
+            ),
+            cancellation: CancellationToken::new(),
             base_url: base_url.trim_end_matches('/').to_string(),
             api_key: api_key.to_string(),
         })
     }
 
+    pub fn with_cancellation(&self, cancellation: CancellationToken) -> Self {
+        Self {
+            cancellation,
+            ..self.clone()
+        }
+    }
+
+    // Each page and download enters here. Dropping the future also stops an
+    // in-flight transfer, even if the server has not sent any response bytes.
+    fn wait<T>(&self, operation: impl Future<Output = Result<T, Error>>) -> Result<T, Error> {
+        self.runtime
+            .block_on(self.cancellation.run_until_cancelled(operation))
+            .ok_or_else(|| Error::msg("request cancelled"))?
+    }
+
     fn url(&self, path: &str, query: Option<&Query>) -> String {
         let mut u = format!("{}{API_PREFIX}{path}", self.base_url);
-        if let Some(q) = query.filter(|q| !q.is_empty()) {
+        if let Some(q) = query.filter(|q| !q.0.is_empty()) {
             u.push('?');
-            u.push_str(&q.encode());
+            let start = u.len();
+            let mut params = form_urlencoded::Serializer::for_suffix(&mut u, start);
+            for (key, values) in &q.0 {
+                for value in values {
+                    params.append_pair(key, value);
+                }
+            }
+            params.finish();
         }
         u
     }
@@ -384,12 +190,11 @@ impl Client {
         method: &str,
         path: &str,
         query: Option<&Query>,
-        body: Option<blocking::Body>,
+        body: Option<reqwest::Body>,
         content_type: &str,
         headers: &[(&str, &str)],
     ) -> Result<Vec<u8>, Error> {
         let url = self.url(path, query);
-        check_url(method, &url)?;
         let verb = reqwest::Method::from_bytes(method.as_bytes())
             .map_err(|e| Error::msg(e.to_string()))?;
         let mut b = self
@@ -406,15 +211,16 @@ impl Client {
         if let Some(body) = body {
             b = b.body(body);
         }
-        let mut resp = b.send().map_err(|e| transport_error(method, &url, e))?;
-        let status = resp.status().as_u16();
-        let mut raw = Vec::new();
-        resp.read_to_end(&mut raw)?;
-        if (200..300).contains(&status) {
-            Ok(raw)
-        } else {
-            Err(Error::api(status, raw))
-        }
+        self.wait(async {
+            let resp = b.send().await?;
+            let status = resp.status();
+            let raw = resp.bytes().await?;
+            if status.is_success() {
+                Ok(raw.to_vec())
+            } else {
+                Err(Error::api(status.as_u16(), &raw))
+            }
+        })
     }
 
     pub fn list(&self, resource: &str, q: Option<&Query>) -> Result<Vec<u8>, Error> {
@@ -423,51 +229,27 @@ impl Client {
 
     /// Follows `next_cursor` and returns `{"data":[...]}`.
     pub fn list_all(&self, resource: &str, q: Option<&Query>) -> Result<Vec<u8>, Error> {
+        #[derive(Deserialize)]
+        struct Page {
+            data: Option<Vec<Value>>,
+            has_more: Option<bool>,
+            next_cursor: Option<String>,
+        }
         let mut q = q.cloned().unwrap_or_default();
-        let mut out = b"{\"data\":[".to_vec();
-        let mut n = 0usize;
+        let mut data = Vec::new();
         loop {
-            let raw = self.list(resource, Some(&q))?;
-            let page = json::raw_members(&raw)
-                .ok_or_else(|| Error::msg(format!("decoding page: {}", decode_error(&raw))))?;
-            let last = |k: &str| {
-                page.iter()
-                    .rev()
-                    .find(|(name, _)| name == k)
-                    .map(|(_, v)| *v)
-            };
-            if let Some(data) = last("data") {
-                match json::raw_elements(data) {
-                    Some(items) => {
-                        for it in items {
-                            if n > 0 {
-                                out.push(b',');
-                            }
-                            json::compact_into(it, &mut out, true);
-                            n += 1;
-                        }
-                    }
-                    None if data == b"null" => {}
-                    None => return Err(Error::msg(type_error(data, "[]json.RawMessage", "data"))),
-                }
-            }
-            let has_more = match last("has_more") {
-                Some(b"true") => true,
-                Some(b"false" | b"null") | None => false,
-                Some(v) => return Err(Error::msg(type_error(v, "bool", "has_more"))),
-            };
-            let cursor = match last("next_cursor") {
-                Some(v) if v.first() == Some(&b'"') => json::unquote(v),
-                Some(b"null") | None => String::new(),
-                Some(v) => return Err(Error::msg(type_error(v, "string", "next_cursor"))),
-            };
-            if !has_more || cursor.is_empty() {
+            let page: Page = serde_json::from_slice(&self.list(resource, Some(&q))?)
+                .map_err(|e| Error::msg(format!("decoding page: {e}")))?;
+            data.extend(page.data.unwrap_or_default());
+            let Some(cursor) = page
+                .next_cursor
+                .filter(|s| !s.is_empty() && page.has_more == Some(true))
+            else {
                 break;
-            }
+            };
             q.set("cursor", cursor);
         }
-        out.extend_from_slice(b"]}");
-        Ok(out)
+        Ok(serde_json::to_vec(&json!({"data": data}))?)
     }
 
     pub fn get(&self, resource: &str, id: &str) -> Result<Vec<u8>, Error> {
@@ -591,43 +373,18 @@ impl Client {
 
     /// Streams a signed URL to `w` without the API key.
     pub fn fetch_to(&self, url: &str, w: &mut dyn std::io::Write) -> Result<(), Error> {
-        check_url("GET", url)?;
-        let mut reader = self
-            .agent
-            .get(url)
-            .send()
-            .map_err(|e| transport_error("GET", url, e))?;
-        let status = reader.status().as_u16();
-        if !(200..300).contains(&status) {
-            let mut b = Vec::new();
-            let _ = reader.read_to_end(&mut b);
-            return Err(Error::api(status, b));
-        }
-        std::io::copy(&mut reader, w).map_err(Error::from)?;
-        Ok(())
+        self.wait(async {
+            let mut resp = self.agent.get(url).send().await?;
+            let status = resp.status();
+            if !status.is_success() {
+                return Err(Error::api(status.as_u16(), &resp.bytes().await?));
+            }
+            while let Some(chunk) = resp.chunk().await? {
+                w.write_all(&chunk)?;
+            }
+            Ok(())
+        })
     }
-}
-
-/// Go's `json.Unmarshal` syntax error text for a page that is not an object.
-fn decode_error(raw: &[u8]) -> String {
-    if json::valid(raw) {
-        let v = json::parse(raw).unwrap();
-        format!(
-            "json: cannot unmarshal {} into Go value of type struct {{ Data []json.RawMessage \"json:\\\"data\\\"\"; HasMore bool \"json:\\\"has_more\\\"\"; NextCursor *string \"json:\\\"next_cursor\\\"\" }}",
-            v.go_kind()
-        )
-    } else if raw.trim_ascii().is_empty() {
-        "unexpected end of JSON input".into()
-    } else {
-        "invalid character in JSON input".into()
-    }
-}
-
-fn type_error(v: &[u8], go_type: &str, field: &str) -> String {
-    let kind = json::parse(v).map_or("value", |v| v.go_kind());
-    format!(
-        "decoding page: json: cannot unmarshal {kind} into Go struct field .{field} of type {go_type}"
-    )
 }
 
 #[cfg(test)]

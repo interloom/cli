@@ -27,8 +27,8 @@ class API(BaseHTTPRequestHandler):
         if 'boundary=' in mime:
             mime, boundary = mime.split('; boundary=')
             data = sorted(data.split(boundary.encode()))
-        elif testing_mcp and mime == 'application/json' and data:
-            # MCP SDKs can reserialize object arguments. Keep CLI byte checks strict.
+        elif not raw_input and mime == 'application/json' and data:
+            # Generated JSON can use different field order and character escapes.
             data = json.loads(data)
         requests.append((self.command, self.path, self.headers.get('Authorization'),
                          self.headers.get('Idempotency-Key'), mime, data))
@@ -40,10 +40,25 @@ class API(BaseHTTPRequestHandler):
         code = 204 if self.command == 'DELETE' else status
         self.send_response(code)
         self.end_headers()
+        if 'cursor=first-page' in self.path:
+            self.wfile.write(b'{"data":[],"has_more":true,"next_cursor":"stall"}')
+            return
+        if 'cursor=stall' in self.path:
+            self.wfile.write(b'{"data":[')
+            stalled.set()
+            self.connection.settimeout(6)
+            try:
+                if self.connection.recv(1) == b'':
+                    disconnected.set()
+            except ConnectionResetError:
+                disconnected.set()
+            return
         if code == 204:
             return
         if self.path == '/signed':
             self.wfile.write(b'\x00\xff\n')
+        elif 'cursor=large-number' in self.path:
+            self.wfile.write(b'{"data":[{"n":18446744073709551617}],"has_more":false}')
         elif code >= 400:
             self.wfile.write(b'not JSON' if code == 500 else b'{"error":{"message":"bad"}}')
         else:
@@ -55,8 +70,10 @@ class API(BaseHTTPRequestHandler):
 
 
 requests = []
-testing_mcp = False
+raw_input = False
 parallel = threading.Barrier(2)
+stalled = threading.Event()
+disconnected = threading.Event()
 status = 200
 server = ThreadingHTTPServer(('127.0.0.1', 0), API)
 threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -86,15 +103,29 @@ def compare(label, invoke):
     return results[0][0]
 
 
-def cli(args, **env):
+def parsed_output(data):
+    try:
+        return json.loads(data)
+    except ValueError:
+        return data
+
+
+def cli(args, *, usage_error=False, **env):
+    global raw_input
+    raw_input = any(arg.split('=')[0] in ('-d', '--data', '-f', '--file') for arg in args)
+
     def run(i):
         p = subprocess.run([bins[i], *args], env={**envs[i], **env}, input=b'{"x":1}',
                            capture_output=True, timeout=5)
-        out = p.stdout
-        if i == 0 and args == ['--help']:
-            out = re.sub(rb'^  tui +Browse .*\n', b'', out, flags=re.M)
-        return p.returncode, out, p.stderr
+        if args[0] in ('auth', 'config'):
+            assert b'api_key' not in p.stdout and b'{"x":1}' not in p.stderr
+        if usage_error:
+            assert p.returncode == 1 and not p.stdout and not requests, (args, p)
+            assert json.loads(p.stderr)['error']['message']
+            return p.returncode
+        return p.returncode, parsed_output(p.stdout), parsed_output(p.stderr)
     result = compare(args, run)
+    raw_input = False
     if args[:2] == ['auth', 'login']:
         def configs(i):
             directory = root / str(i) / 'interloom'
@@ -105,12 +136,20 @@ def cli(args, **env):
 
 def commands(path):
     # Discover commands and flag types from Go, independently of the Rust catalog.
-    _, out, _ = cli(path + ['--help'])
-    help_text = out.decode()
+    help_text, rust = [subprocess.check_output([exe, *path, '--help'], env=env, text=True)
+                       for exe, env in zip(bins, envs)]
+    assert help_text.split('Usage:')[0].strip() == rust.split('Usage:')[0].strip(), path
+    for option, description in re.findall(r'^ +((?:-\w, )?--[\w-]+)(?: \w+)?  +(.+)$', help_text, re.M):
+        assert option in rust, (path, option)
+        if option != '-h, --help':
+            assert description.split(' (default ')[0] in rust, (path, description)
     if 'Available Commands:\n' in help_text:
         children = help_text.split('Available Commands:\n')[1].split('\n\n')[0]
         for line in children.splitlines():
-            yield from commands(path + [line.split()[0]])
+            name, description = line.split(None, 1)
+            if name not in ('help', 'tui'):
+                assert description in rust, (path, description)
+                yield from commands(path + [name])
     usage = help_text.split('Usage:\n')[1].splitlines()[0]
     if '[command]' not in usage and path[0] not in ('help', 'auth', 'config', 'mcp'):
         local = help_text.split('\nFlags:\n')[1].split('\n\n')[0]
@@ -121,11 +160,16 @@ def commands(path):
 for path, arity, flags in commands([]):
     name = ' '.join(path)
     args = path + ['a/b &+', 'other'][:arity]
-    cli(path + ['--unknown'])
+    cli(path + ['--unknown'], usage_error=True)
     if arity:
-        cli(path)
+        cli(path, usage_error=True)
     if name.startswith('completion '):
-        cli(args)
+        for extra in ([], ['--no-descriptions']):
+            script = subprocess.check_output([bins[1], *args, *extra], env=envs[1], text=True)
+            assert 'cases' in script and 'limit' in script and '__complete' not in script
+            assert not re.search(r'\btui\b', script)
+            if name != 'completion bash':
+                assert ('List cases' in script) == (not extra)
         continue
     if name in ('dictation transcribe', 'files upload', 'case-ingestions create'):
         args[-1] = str(audio)
@@ -142,20 +186,27 @@ for path, arity, flags in commands([]):
         args.append('--' + key + '=' + val)
     cli(args)
 
-for shell in ('bash', 'fish', 'zsh', 'powershell'):
-    cli(['completion', shell, '--no-descriptions'])
-for limit in ('08', '010', '0x12', '999999999999999999999'):
-    cli(['cases', 'list', '--limit', limit])
-for tags in ('', 'a"', '"bad', '"a,b",c', '"a""b",c'):
+deleted = subprocess.check_output([bins[1], 'cases', 'delete', 'test\v'], env=envs[1])
+assert json.loads(deleted) == {'id': 'test\v', 'deleted': True}
+page = cli(['cases', 'list', '--all', '--cursor', 'large-number'])
+assert page[1] == {'data': [{'n': 18446744073709551617}]}
+raw = '{ "title": "a & b" }\n'
+cli(['cases', 'create', '--data', raw])
+assert requests[0][-1] == raw.encode()
+for limit in ('08', '010'):
+    requests.clear()
+    subprocess.check_call([bins[1], 'cases', 'list', '--limit', limit], env=envs[1], stdout=subprocess.DEVNULL)
+    assert f'limit={int(limit)}' in requests[0][1]
+for tags in ('', '"a,b",c', '"a""b",c'):
     cli(['notes', 'create', '--title', 'hello', '--tags', tags, '--tags', 'end'])
-cli(['__complete', 'cases', 'list', '-'])
-cli(['__complete', 'cases', 'list', '--all', '--a'])
-cli(['__completeNoDesc', 'cases', 'list', '--status', 'open', '--s'])
+for cmd in ['cases list --limit bad', 'cases list --limit 999999999999999999999', 'databases list']:
+    cli(cmd.split(), usage_error=True)
+cli(['cases', 'list', '--all=0', '--status', 'open,started'])
+cli(['--output', 'json', 'cases', 'list', '--all=True'])
 cli(['files', 'download', 'a&b', '--out', str(root / 'a&b')])
 cli(['cases', 'create', '--file', '-'])
 cli(['cases', 'create', '--file', str(audio)])
-for cmd in ['cases list', 'cases list --limit bad', 'cases list --bad', 'cases get',
-            'databases list', 'databases list --space-id s', 'cases list --all --status open --status started',
+for cmd in ['cases list', 'databases list --space-id s', 'cases list --all --status open --status started',
             'spaces usage breakdowns x', 'config current', 'config list', 'config use missing',
             'auth login '+base, 'config current', 'config list', 'auth status',
             'config use 127.0.0.1-'+str(server.server_port)+'-org',
@@ -186,7 +237,6 @@ for args in (['tui'], ['tui', '-c', 'dev']):
     notice = json.loads(p.stderr)['error']['message']
     assert 'TUI was removed' in notice and 'npm install -g @interloom/cli@0.34.0' in notice
 
-testing_mcp = True
 processes = [subprocess.Popen([exe, 'mcp'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               text=True, env=env) for exe, env in zip(bins, envs)]
 
@@ -257,6 +307,24 @@ def concurrent_calls(i):
 
 
 compare('parallel MCP calls', concurrent_calls)
+
+# Cancel a list while the API is still sending page two. A cancelled RPC
+# must close the HTTP request, not just suppress the MCP reply.
+p = processes[1]
+print(json.dumps(dict(jsonrpc='2.0', id=1003, method='tools/call',
+                      params=dict(name='cases_list', arguments=dict(all=True, cursor='first-page')))),
+      file=p.stdin, flush=True)
+assert stalled.wait(5), 'list did not reach the API'
+print(json.dumps(dict(jsonrpc='2.0', method='notifications/cancelled', params=dict(requestId=1003))),
+      file=p.stdin, flush=True)
+assert disconnected.wait(5), 'cancelled MCP request still holds the API connection'
+print(json.dumps(dict(jsonrpc='2.0', id=1004, method='tools/call',
+                      params=dict(name='users_me', arguments={}))), file=p.stdin, flush=True)
+reply = json.loads(p.stdout.readline())
+if reply['id'] == 1003:
+    reply = json.loads(p.stdout.readline())
+assert reply['id'] == 1004 and not reply['result'].get('isError')
+
 for p in processes:
     p.stdin.close()
     assert p.wait(timeout=5) == 0
