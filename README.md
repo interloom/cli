@@ -773,8 +773,11 @@ INTERLOOM_VERSION=1.2.3 cargo build --release   # embed a version string
 `cargo test` runs the CLI and MCP integration tests against a local API on
 Linux, macOS and Windows. No API key is required.
 
-Releases run GoReleaser with `cargo zigbuild` on macOS for Linux amd64/arm64/arm,
-macOS arm64, and Windows amd64, then publish the same binaries to npm.
+Release tags (`v*`) start parallel Cargo builds on Linux x64, Linux ARM64,
+macOS ARM64 and Windows x64. A Linux x64 runner cross-compiles the Linux ARM32
+binary and checks it with QEMU. GitHub Releases and npm use the same binaries.
+Pull requests that change the release workflow or npm packaging configuration
+build and package all five targets as `0.0.0-dry-run` without publishing.
 
 ## License
 
