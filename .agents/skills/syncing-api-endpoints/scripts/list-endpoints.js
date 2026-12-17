@@ -1,20 +1,6 @@
 #!/usr/bin/env node
 "use strict";
 
-// List the public API surface of an OpenAPI spec, one line per operation.
-//
-// Usage:
-//   list-endpoints.js [SPEC]      # SPEC defaults to api/openapi.json
-//   list-endpoints.js -           # read the spec from stdin
-//
-// Each line is "METHOD /path  [query: a, b, c]" so the output diffs cleanly.
-// Compare the committed spec against the freshly generated one to see exactly
-// which endpoints and query parameters were added, removed, or changed:
-//
-//   git show HEAD:api/openapi.json | list-endpoints.js - > /tmp/before.txt
-//   list-endpoints.js api/openapi.json                  > /tmp/after.txt
-//   diff /tmp/before.txt /tmp/after.txt
-
 const fs = require("fs");
 
 const PREFIX = "/api/v1/public";

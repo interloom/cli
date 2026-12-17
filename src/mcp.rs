@@ -1,5 +1,3 @@
-//! Interloom tools for the official MCP SDK's stdio and Streamable HTTP servers.
-
 use crate::cli::{Ctx, Run, boolean, command, flag};
 use crate::client::{Client, Query, path_escape};
 use crate::commands::{self as cmds, Resource, api_resources, apply_list_defaults, deleted_body};
@@ -23,7 +21,6 @@ use std::sync::Arc;
 const INSTRUCTIONS: &str = "Use these tools to manage Interloom resources. Results are JSON returned from the Interloom API. The server uses the local CLI config for API authentication and never exposes the API token.";
 const CURSOR_HELP: &str = "pagination cursor from a previous next_cursor";
 
-// ---------------------------------------------------------------- schemas
 type Props = JsonObject;
 
 fn typed(t: &str, d: &str) -> Value {
@@ -113,8 +110,6 @@ fn body_schema(r: &Resource, create: bool) -> Props {
     }
     object_s(props, &[])
 }
-
-// ---------------------------------------------------------------- tool arguments
 
 type R<T> = Result<T, Error>;
 struct ToolArgs(JsonObject);
@@ -289,8 +284,6 @@ fn list_or_all(c: &Client, path: &str, q: &Query, all: bool) -> R<Vec<u8>> {
         c.list(path, Some(q))
     }
 }
-
-// ---------------------------------------------------------------- tools
 
 type Handler = Box<dyn Fn(&Client, &ToolArgs) -> R<Vec<u8>> + Send + Sync>;
 
@@ -835,10 +828,7 @@ fn tools() -> Vec<Tool> {
             cmds::transcribe(c, &path, &ct, &langs, &secs, &thread)
         },
     ));
-    // Specialized tools override generic resource tools.
-    t.reverse();
-    t.sort_by(|a, b| a.definition.name.cmp(&b.definition.name));
-    t.dedup_by(|a, b| a.definition.name == b.definition.name);
+    t.sort_unstable_by(|a, b| a.definition.name.cmp(&b.definition.name));
     t
 }
 
@@ -903,7 +893,6 @@ impl ServerHandler for Server {
             .map_err(|_| {
                 ErrorData::invalid_params(format!("unknown tool {:?}", request.name), None)
             })?;
-        // Bound tool concurrency without taking the threads needed by Tokio file I/O.
         let permit = context
             .ct
             .run_until_cancelled(self.workers.clone().acquire_owned())

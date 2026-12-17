@@ -3,7 +3,7 @@ name: CI
 on:
   push:
     branches:
-      - main # other branches run through pull_request; tags run release.yml
+      - main
   pull_request:
 
 permissions:
@@ -19,7 +19,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # rustup reads rust-toolchain.toml and installs the pinned toolchain.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
@@ -37,19 +36,7 @@ jobs:
       - run: cargo test --locked
         timeout-minutes: 10
       - run: cargo build --locked --release
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Test CLI and MCP against a local API
         if: runner.os == 'Linux'
-        with:
-          ref: a7052716c866a17f87349b3bba55346fc054f5f3
-          path: build/reference
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        if: runner.os == 'Linux'
-        with:
-          go-version-file: build/reference/go.mod
-          cache-dependency-path: build/reference/go.sum
-      - name: Compare with the last Go CLI
-        if: runner.os == 'Linux'
-        timeout-minutes: 10
-        run: |
-          go -C build/reference build -buildvcs=false -ldflags='-s -w' -o ../go-cli .
-          python3 tests/compare.py build/go-cli target/release/interloom
+        timeout-minutes: 2
+        run: python3 tests/integration.py target/release/interloom

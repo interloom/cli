@@ -1,4 +1,3 @@
-//! CLI errors and stable exit codes.
 use serde_json::{Value, json};
 use std::io::Write;
 

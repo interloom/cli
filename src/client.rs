@@ -1,5 +1,3 @@
-//! HTTP transport for the Interloom public REST API.
-
 use crate::error::Error;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use reqwest::Url;
@@ -127,7 +125,6 @@ fn agent() -> Result<reqwest::Client, Error> {
         let target = proxy.as_ref().or(all.as_ref())?;
         (!bypass_proxy(url, &exclusions)).then(|| target.clone())
     });
-    // Keep the ring provider for the cross-compiled release targets.
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     reqwest::Client::builder()
@@ -161,9 +158,10 @@ impl Client {
         }
     }
 
-    // Each page and download enters here. Dropping the future also stops an
-    // in-flight transfer, even if the server has not sent any response bytes.
-    fn wait<T>(&self, operation: impl Future<Output = Result<T, Error>>) -> Result<T, Error> {
+    fn block_on_cancellable<T>(
+        &self,
+        operation: impl Future<Output = Result<T, Error>>,
+    ) -> Result<T, Error> {
         self.runtime
             .block_on(self.cancellation.run_until_cancelled(operation))
             .ok_or_else(|| Error::msg("request cancelled"))?
@@ -211,7 +209,7 @@ impl Client {
         if let Some(body) = body {
             b = b.body(body);
         }
-        self.wait(async {
+        self.block_on_cancellable(async {
             let resp = b.send().await?;
             let status = resp.status();
             let raw = resp.bytes().await?;
@@ -324,7 +322,6 @@ impl Client {
         )
     }
 
-    /// Multipart upload with the file under `field` and non-empty `fields`.
     pub fn upload_file(
         &self,
         resource: &str,
@@ -373,7 +370,7 @@ impl Client {
 
     /// Streams a signed URL to `w` without the API key.
     pub fn fetch_to(&self, url: &str, w: &mut dyn std::io::Write) -> Result<(), Error> {
-        self.wait(async {
+        self.block_on_cancellable(async {
             let mut resp = self.agent.get(url).send().await?;
             let status = resp.status();
             if !status.is_success() {

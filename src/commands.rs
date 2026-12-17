@@ -1,5 +1,3 @@
-//! Interloom commands and API request construction.
-
 use crate::cli::{Ctx, Run, boolean, command, flag, integer, list_flag};
 use crate::client::{Client, Query, path_escape};
 use crate::config;
@@ -18,8 +16,6 @@ pub fn version() -> &'static str {
         .filter(|v| !v.is_empty())
         .unwrap_or("dev")
 }
-
-// ---------------------------------------------------------------- resources
 
 #[derive(Clone, Copy)]
 pub struct Filter {
@@ -47,7 +43,6 @@ const fn fl(name: &'static str, usage: &'static str) -> Filter {
     }
 }
 
-/// A field on create and update.
 const fn fd(name: &'static str, usage: &'static str) -> Field {
     Field {
         name,
@@ -119,7 +114,6 @@ const F_SORT: Filter = fl("sort", "sort field: created_at or updated_at");
 const F_DIRECTION: Filter = fl("direction", "sort direction: asc or desc");
 const D_TAGS: Field = fd("tags", "tags (repeatable)").multi();
 
-/// Resource definitions shared by CLI commands and MCP tools.
 pub fn api_resources() -> Vec<Resource> {
     let r = |name, singular| Resource {
         name,
@@ -254,8 +248,6 @@ pub fn api_resource(name: &str) -> Resource {
         .clone()
 }
 
-// ---------------------------------------------------------------- helpers
-
 pub fn new_client(ctx: &Ctx) -> Result<Client, Error> {
     let out = ctx.str("output");
     if out != "json" {
@@ -378,8 +370,6 @@ fn resource_body(r: &Resource, ctx: &Ctx, create: bool) -> Result<Vec<u8>, Error
 pub fn deleted_body(id: &str) -> Vec<u8> {
     json!({"id": id, "deleted": true}).to_string().into_bytes()
 }
-
-// ---------------------------------------------------------------- resource commands
 
 fn list_query(r: &Resource, ctx: &Ctx) -> Query {
     let mut q = Query::default();
@@ -580,7 +570,6 @@ fn resource_cmd(r: &Resource) -> Command {
     c
 }
 
-/// A command that GETs a fixed sub-resource of one ID.
 fn get_sub(
     use_: &str,
     short: &str,
@@ -591,8 +580,6 @@ fn get_sub(
         print_result(&c.list(&path(&path_escape(&ctx.args[0])), None)?)
     })
 }
-
-// ---------------------------------------------------------------- expectations
 
 const EXPECTATIONS_FEATURE_HELP: &str = "Case and procedure targets require the pro-2194-allow-creating-expectations-for-an-entire feature flag.";
 const EXPECTATIONS_GRADING_HELP: &str =
@@ -647,8 +634,6 @@ fn expectations_write_cmd() -> Command {
         .subcommand(set)
         .subcommand(del)
 }
-
-// ---------------------------------------------------------------- spaces
 
 fn spaces_cmd() -> Command {
     let members_list = paging_flags(
@@ -781,8 +766,6 @@ pub fn space_email_request(
     }
 }
 
-// ---------------------------------------------------------------- cases / usage
-
 fn usage_cmd(resource: &'static str) -> Command {
     let mut c = get_sub("usage <id>", "Get all-time usage totals", move |id| format!("{resource}/{id}/usage")).long_about(
         "Get all-time usage totals. Metrics can arrive late, and costs in EUR can be incomplete or null.\nCase totals include descendants. Space usage requires owner or manager access.",
@@ -845,8 +828,6 @@ fn cases_cmd() -> Command {
         .subcommand(recommendations_cmd("similar-cases", 30, 10))
         .subcommand(recommendations_cmd("relevant-objects", 100, 20))
 }
-
-// ---------------------------------------------------------------- agents / skills
 
 pub const SKILL_ASSIGNMENT_HELP: &str = "Equip requires skill management and agent configuration permission. Remove requires agent configuration permission; absent assignments and unknown skill IDs are successful no-ops. Removing an assignment does not delete the skill.";
 
@@ -995,8 +976,6 @@ fn assistant_chats_cmd() -> Command {
     .subcommand(remove)
 }
 
-// ---------------------------------------------------------------- databases
-
 fn databases_cmd() -> Command {
     let r = Resource {
         name: "databases",
@@ -1041,8 +1020,6 @@ fn databases_cmd() -> Command {
         .subcommand(action("upsert <id>", "Add or fully replace database rows", "Add or fully replace database rows. The JSON body must contain\nexpected_revision and rows (up to 1,000 complete rows with their keys).\nFetch the schema and revision first. Omitted optional values become null.\nFor an exact retry, preserve the original expected_revision and rows.", "upsert"))
         .subcommand(action("add-columns <id>", "Append optional columns to a database", "Append optional columns using expected_revision and an ordered columns array\nof name, type, and optional description values. Existing rows read as null\nin new columns. Existing columns and the row key cannot change.\nFor an exact retry, preserve the original revision and columns.", "columns"))
 }
-
-// ---------------------------------------------------------------- files / dictation / ingestions
 
 pub fn download_url(raw: &[u8], id: &str) -> Result<String, Error> {
     let file: Value = serde_json::from_slice(raw)?;
@@ -1236,8 +1213,6 @@ fn case_ingestions_cmd() -> Command {
         .subcommand(errors)
 }
 
-// ---------------------------------------------------------------- users / threads / invocations
-
 fn users_cmd() -> Command {
     resource_cmd(&api_resource("users")).subcommand(
         command("me", "Show the authenticated user").run(|ctx| {
@@ -1329,8 +1304,6 @@ fn invocations_cmd() -> Command {
     .subcommand(get_cmd("invocations", "invocation"))
     .subcommand(steps)
 }
-
-// ---------------------------------------------------------------- auth / config / version
 
 fn org_slug_from_user(user: &Value) -> Result<&str, Error> {
     user["organization"]["slug"]
@@ -1507,11 +1480,7 @@ fn version_cmd() -> Command {
     command("version", "Print the CLI version").run(|_| print_json(&json!({"version":version()})))
 }
 
-// ---------------------------------------------------------------- root
-
-pub fn root(first: Option<&str>) -> Command {
-    // A direct command needs only its own subtree. Help, completion, global
-    // flags and unknown commands need the full tree for lookup and suggestions.
+pub fn root_for_first_arg(first: Option<&str>) -> Command {
     type CommandBuilder = (&'static str, fn() -> Command);
     const COMMANDS: &[CommandBuilder] = &[
         ("auth", auth_cmd),

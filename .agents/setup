@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Install rustup and the toolchain pinned in rust-toolchain.toml (with clippy
-# and rustfmt), matching CI.
 set -euo pipefail
 
 repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -14,7 +12,6 @@ if ! command -v rustup >/dev/null 2>&1 && [[ ! -x "$HOME/.cargo/bin/rustup" ]]; 
 fi
 export PATH="$HOME/.cargo/bin:$PATH"
 
-# rustup installs the channel and components named in rust-toolchain.toml.
 cd "$repo_dir"
 rustup toolchain install
 cargo fetch --locked

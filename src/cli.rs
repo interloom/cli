@@ -93,8 +93,8 @@ impl Run for Command {
 
 pub fn execute() -> Result<(), Error> {
     let first = std::env::args_os().nth(1);
-    let mut root =
-        commands::root(first.as_deref().and_then(|s| s.to_str())).subcommand(commands::tui_cmd());
+    let mut root = commands::root_for_first_arg(first.as_deref().and_then(|s| s.to_str()))
+        .subcommand(commands::tui_cmd());
     let matches = match root.try_get_matches_from_mut(std::env::args_os()) {
         Ok(matches) => matches,
         Err(e) if !e.use_stderr() => return Ok(e.print()?),
@@ -124,7 +124,7 @@ fn without_descriptions(cmd: Command) -> Command {
 }
 
 fn generate(shell: Shell, no_descriptions: bool) -> Result<(), Error> {
-    let mut root = commands::root(None);
+    let mut root = commands::root_for_first_arg(None);
     if no_descriptions {
         root = without_descriptions(root);
     }
@@ -180,7 +180,7 @@ pub fn completion_cmd() -> Command {
 
 #[test]
 fn command_tree_is_valid() {
-    commands::root(None)
+    commands::root_for_first_arg(None)
         .subcommand(commands::tui_cmd())
         .debug_assert();
 }

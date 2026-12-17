@@ -42,7 +42,7 @@ jobs:
         run: |
           # Rust dist folders are named by target triple; npm-binary-releaser
           # finds platforms by <os>_<arch> names, so stage one folder per
-          # binary under the GOOS/GOARCH names goreleaser recorded.
+          # binary using the platform names from GoReleaser.
           mkdir -p npm-dist
           jq -r '.[] | select(.type == "Binary") | "\(.goos)_\(.goarch) \(.path)"' dist/artifacts.json |
             while read -r platform bin; do

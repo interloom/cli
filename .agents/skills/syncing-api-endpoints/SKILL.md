@@ -11,7 +11,7 @@ Pull the latest OpenAPI spec and wire updated or new endpoints into the CLI comm
 
 - `scripts/generate.sh` fetches the spec into the tracked `api/openapi.json`.
   Nothing is generated from it; the CLI passes JSON through raw.
-- `src/commands.rs` holds the command tree. `root()` registers every top-level
+- `src/commands.rs` holds the command tree. `root_for_first_arg()` registers every top-level
   command, and `api_resources()` is the resource catalog: one `Resource {...}`
   per standard REST resource. `resource_cmd()` builds the uniform verbs
   `list/get/create/update/delete` from it. You rarely touch those builders.
@@ -21,8 +21,7 @@ Pull the latest OpenAPI spec and wire updated or new endpoints into the CLI comm
   resource). Only touch it for a genuinely new transport shape.
 - Special, non-uniform endpoints have their own builder in `src/commands.rs`:
   `files_cmd()` (`upload`/`download`), `users_cmd()` (read-only + `me`).
-- `src/cli.rs` reproduces cobra/pflag behavior and help layout byte for byte.
-  Do not change it to add a command.
+- `src/cli.rs` handles argument parsing and shell completions with `clap`. Add commands in `src/commands.rs`.
 - `README.md` documents the resources, their list filters, and any special
   verbs — keep it in sync.
 
@@ -57,7 +56,7 @@ changes need no code — but they may need a README or filter update).
 
 A standard REST resource exposes a collection path (`/foo`) and an item path
 (`/foo/{foo_id}`). Add it once to `api_resources()` and register it in
-`root()` with `.sub(resource_cmd(&api_resource("foo")))`:
+the `COMMANDS` list in `root_for_first_arg()` with `("foo", || resource_cmd(&api_resource("foo")))`:
 
 ```rust
 Resource { filters: vec![...], fields: vec![...], ..r("foo", "foo") },
@@ -86,7 +85,7 @@ for arrays, `.boolean()` for booleans, and `.create_only()`/`.update_only()` to
 match where the property exists. Skip nested-object properties; those stay
 raw-JSON-only via `--data`/`--file`.
 
-Current examples in `api_resources()` and `root()`:
+Current examples in `api_resources()` and `root_for_first_arg()`:
 
 - `agents` → `no_delete: true`.
 - `users` → `read_only: true` plus `me` in `users_cmd()`.
@@ -99,7 +98,7 @@ If a new path is not a plain collection/item pair — a sub-resource
 don't force it through `resource_cmd`. Add a dedicated `<name>_cmd()` builder
 in `src/commands.rs` modeled on `files_cmd()`, call the `Client` (extend it
 only if no existing method fits), and `print_result(&raw)`. Register it in
-`root()`. Add a matching MCP tool in `src/mcp.rs` when agents need it.
+`root_for_first_arg()`. Add a matching MCP tool in `src/mcp.rs` when agents need it.
 
 ### 5. Update the README
 

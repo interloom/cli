@@ -25,9 +25,6 @@ Rust CLI with version 0.34.0:
 npm install -g @interloom/cli@0.34.0
 ```
 
-If your setup script uses `go install github.com/interloom/cli@latest`, replace
-that step with the npm or Cargo command above before you upgrade.
-
 If you saved a shell completion script, regenerate it after you upgrade.
 The old scripts call `__complete`, which the Rust CLI no longer provides.
 Run `interloom completion bash --help` for installation instructions. For other
@@ -773,10 +770,9 @@ cargo clippy --all-targets -- -D warnings
 INTERLOOM_VERSION=1.2.3 cargo build --release   # embed a version string
 ```
 
-Linux CI compares the Rust CLI with the last Go implementation against a local
-test API. To repeat the check, build both binaries with the same version and run
-`python3 tests/compare.py <go-binary> <rust-binary>`. The test reads commands
-and MCP schemas from the Go binary. It needs no API key.
+Linux CI tests the CLI and MCP server against a local API. To run these tests
+after `cargo build`, use `python3 tests/integration.py target/debug/interloom`.
+The tests require no API key.
 
 Releases run GoReleaser with `cargo zigbuild` on macOS for Linux amd64/arm64/arm,
 macOS arm64, and Windows amd64, then publish the same binaries to npm.

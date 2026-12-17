@@ -1,5 +1,3 @@
-//! Terminal, file and browser operations.
-
 use std::io::{self, BufRead, Read, Write};
 
 pub fn path_err<'a>(op: &'a str, path: &'a str) -> impl Fn(io::Error) -> crate::error::Error + 'a {
@@ -56,13 +54,12 @@ pub fn prompt_hidden(prompt: &str) -> Result<String, crate::error::Error> {
 }
 
 #[cfg(unix)]
-static mut SAVED: Option<libc::termios> = None;
+static ORIGINAL_TERMINAL: std::sync::OnceLock<libc::termios> = std::sync::OnceLock::new();
 
 #[cfg(unix)]
 extern "C" fn on_signal(_: libc::c_int) {
     unsafe {
-        #[allow(static_mut_refs)]
-        if let Some(t) = SAVED.as_ref() {
+        if let Some(t) = ORIGINAL_TERMINAL.get() {
             libc::tcsetattr(0, libc::TCSANOW, t);
         }
         libc::write(2, b"\n".as_ptr().cast(), 1);
@@ -77,7 +74,7 @@ fn with_hidden_input<T>(read: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
         if libc::tcgetattr(0, &mut old) != 0 {
             return Err(io::Error::last_os_error());
         }
-        SAVED = Some(old);
+        ORIGINAL_TERMINAL.get_or_init(|| old);
         libc::signal(libc::SIGINT, on_signal as *const () as libc::sighandler_t);
         libc::signal(libc::SIGTERM, on_signal as *const () as libc::sighandler_t);
         let mut new = old;
@@ -194,7 +191,6 @@ fn interrupt_restores_console() {
             assert!(Instant::now() < deadline, "Ctrl+C handler did not run");
             std::thread::sleep(Duration::from_millis(10));
         }
-        // Check the handler before normal prompt cleanup can restore echo.
         assert_eq!(mode(), original);
         Ok(())
     })
