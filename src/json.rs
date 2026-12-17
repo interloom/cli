@@ -1,6 +1,6 @@
 //! JSON handling that reproduces the exact bytes Go's `encoding/json`
 //! produces for this CLI: `json.Indent`, `json.Valid`, `json.Marshal` of
-//! strings and raw messages, and the `map[string]any` round trip.
+//! strings and raw messages.
 //!
 //! Responses are passed through as raw bytes; only the few documents the CLI
 //! inspects are parsed into [`Value`].
@@ -655,70 +655,6 @@ pub fn raw_elements(src: &[u8]) -> Option<Vec<&[u8]>> {
     }
 }
 
-/// Go's `float64` text for `json.Marshal`.
-pub fn go_float(f: f64) -> String {
-    let abs = f.abs();
-    if abs != 0.0 && !(1e-6..1e21).contains(&abs) {
-        let s = format!("{f:e}");
-        match s.split_once('e') {
-            Some((m, e)) if e.starts_with('-') => format!("{m}e-{}", &e[1..]),
-            Some((m, e)) => format!("{m}e+{e}"),
-            None => s,
-        }
-    } else {
-        format!("{f}")
-    }
-}
-
-/// Encodes the result of Go's `json.Unmarshal` into `any` followed by
-/// `json.Marshal`: numbers become float64, object keys are sorted and
-/// deduplicated. Returns `None` when a number overflows float64.
-pub fn write_go_any(out: &mut Vec<u8>, v: &Value, html: bool) -> Option<()> {
-    match v {
-        Value::Null => out.extend_from_slice(b"null"),
-        Value::Bool(b) => out.extend_from_slice(if *b { b"true" } else { b"false" }),
-        Value::Num(n) => {
-            let f: f64 = n.parse().ok()?;
-            if f.is_infinite() {
-                return None;
-            }
-            out.extend_from_slice(go_float(f).as_bytes());
-        }
-        Value::Str(s) => write_str(out, s.as_bytes(), html),
-        Value::Arr(a) => {
-            out.push(b'[');
-            for (i, e) in a.iter().enumerate() {
-                if i > 0 {
-                    out.push(b',');
-                }
-                write_go_any(out, e, html)?;
-            }
-            out.push(b']');
-        }
-        Value::Obj(m) => {
-            let mut sorted: Vec<&(String, Value)> = Vec::with_capacity(m.len());
-            for (idx, kv) in m.iter().enumerate() {
-                // Keep only the last occurrence of each key.
-                if !m[idx + 1..].iter().any(|(k, _)| *k == kv.0) {
-                    sorted.push(kv);
-                }
-            }
-            sorted.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
-            out.push(b'{');
-            for (i, (k, val)) in sorted.iter().enumerate() {
-                if i > 0 {
-                    out.push(b',');
-                }
-                write_str(out, k.as_bytes(), html);
-                out.push(b':');
-                write_go_any(out, val, html)?;
-            }
-            out.push(b'}');
-        }
-    }
-    Some(())
-}
-
 /// A small builder for JSON objects with Go `json.Marshal` escaping.
 pub struct Obj {
     buf: Vec<u8>,
@@ -900,19 +836,6 @@ mod tests {
             String::from_utf8(out).unwrap(),
             r#"{"a":"\u003c\"\u0026\u2029"}"#
         );
-    }
-
-    #[test]
-    fn go_any_round_trip() {
-        let v =
-            parse(br#"{"b":1,"a":[1e21,0.0000001,12345678901234567890,-0,1.0],"b":"x"}"#).unwrap();
-        let mut out = Vec::new();
-        write_go_any(&mut out, &v, false).unwrap();
-        assert_eq!(
-            String::from_utf8(out).unwrap(),
-            r#"{"a":[1e+21,1e-7,12345678901234567000,-0,1],"b":"x"}"#
-        );
-        assert!(write_go_any(&mut Vec::new(), &parse(b"[1e400]").unwrap(), false).is_none());
     }
 
     #[test]

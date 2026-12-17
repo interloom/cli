@@ -733,6 +733,10 @@ interloom mcp --http --addr 127.0.0.1:9000 --config-name dev-acme
 For safety, HTTP `--addr` must be `localhost` or a loopback IP. Use `--endpoint`
 with `--http` to change the HTTP path if your MCP client expects a different one.
 
+The server uses the official [Rust MCP SDK](https://github.com/modelcontextprotocol/rust-sdk).
+HTTP clients must accept both `application/json` and `text/event-stream`.
+For sessions, send the `Mcp-Session-Id` from initialization with subsequent requests.
+
 ## Version
 
 ```sh

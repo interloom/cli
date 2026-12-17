@@ -27,6 +27,9 @@ class API(BaseHTTPRequestHandler):
         if 'boundary=' in mime:
             mime, boundary = mime.split('; boundary=')
             data = sorted(data.split(boundary.encode()))
+        elif testing_mcp and mime == 'application/json' and data:
+            # MCP SDKs can reserialize object arguments. Keep CLI byte checks strict.
+            data = json.loads(data)
         requests.append((self.command, self.path, self.headers.get('Authorization'),
                          self.headers.get('Idempotency-Key'), mime, data))
         code = 204 if self.command == 'DELETE' else status
@@ -47,6 +50,7 @@ class API(BaseHTTPRequestHandler):
 
 
 requests = []
+testing_mcp = False
 parallel = threading.Barrier(2)
 status = 200
 server = ThreadingHTTPServer(('127.0.0.1', 0), API)
@@ -158,8 +162,25 @@ for status in (400, 401, 403, 404, 409, 422, 500):
     cli(['cases', 'get', 'id'])
 status = 200
 
+testing_mcp = True
 processes = [subprocess.Popen([exe, 'mcp'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               text=True, env=env) for exe, env in zip(bins, envs)]
+
+
+def mcp_reply(method, msg):
+    # Compare tool behavior across SDKs, including the negotiated version and tool schemas.
+    result = msg.get('result', {})
+    if method == 'initialize':
+        capabilities = result['capabilities']
+        assert 'tools' in capabilities
+        capabilities.pop('logging', None)
+        capabilities['tools'].pop('listChanged', None)
+    elif method == 'tools/list':
+        result.pop('ttlMs', None)
+        result.pop('cacheScope', None)
+    elif method == 'tools/call' and result.get('isError') is False:
+        del result['isError']
+    return msg
 
 
 def rpc(method, params, label, notify=False):
@@ -170,7 +191,7 @@ def rpc(method, params, label, notify=False):
             msg['id'] = count
         print(json.dumps(msg), file=p.stdin, flush=True)
         if not notify:
-            return json.loads(p.stdout.readline())
+            return mcp_reply(method, json.loads(p.stdout.readline()))
     return compare(label, run)
 
 
@@ -193,6 +214,11 @@ for tool in tools:
             args[key] = str(root / 'download')
     rpc('tools/call', dict(name=tool['name'], arguments=args), tool['name'])
 
+for status in (422, 500):
+    reply = rpc('tools/call', dict(name='users_me', arguments={}), f'MCP API error {status}')
+    assert reply['result']['isError']
+status = 200
+
 
 def concurrent_calls(i):
     # The API waits for both calls before it returns either response.
@@ -201,7 +227,7 @@ def concurrent_calls(i):
         msg = dict(jsonrpc='2.0', id=request_id, method='tools/call',
                    params=dict(name='cases_get', arguments=dict(id='parallel')))
         print(json.dumps(msg), file=p.stdin, flush=True)
-    replies = [json.loads(p.stdout.readline()) for _ in range(2)]
+    replies = [mcp_reply('tools/call', json.loads(p.stdout.readline())) for _ in range(2)]
     assert all(not r['result'].get('isError') for r in replies)
     return sorted(replies, key=lambda r: r['id'])
 
@@ -234,7 +260,20 @@ def http_session(i):
             response = conn.getresponse()
             if n == 0:
                 headers['Mcp-Session-Id'] = response.getheader('Mcp-Session-Id')
-            results.append((response.status, json.loads(response.read() or b'null')))
+                assert headers['Mcp-Session-Id']
+            body = response.read()
+            if method == 'delete':
+                assert response.status in (202, 204) and not body
+                events.read()  # Deleting the session must also close its event stream.
+            elif n == 1:
+                assert response.status == 202 and not body
+            else:
+                assert response.status == 200
+                if response.getheader('Content-Type').startswith('text/event-stream'):
+                    # The SDK sends a retry event with empty data before the reply.
+                    [body] = [line[5:].strip() for line in body.splitlines()
+                              if line.startswith(b'data:') and line[5:].strip()]
+                results.append(mcp_reply(method, json.loads(body)))
             conn.close()
             if n == 1:
                 stream = HTTPConnection(host, timeout=5)

@@ -7,7 +7,7 @@
 //!
 //! Output is JSON on stdout; errors are a JSON envelope on stderr with stable
 //! exit codes. This is a Rust port of the Go CLI with the same commands,
-//! flags, output bytes and MCP server.
+//! flags, output bytes and MCP tools.
 
 mod cli;
 mod client;
@@ -15,7 +15,6 @@ mod commands;
 mod config;
 mod error;
 mod goutil;
-mod http_server;
 mod json;
 mod mcp;
 mod sys;
