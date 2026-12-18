@@ -581,7 +581,7 @@ fn get_sub(
     })
 }
 
-const EXPECTATIONS_FEATURE_HELP: &str = "Adding or changing an llm_judge (Model) check requires the pro-2197-llm-as-a-judge-expectations feature flag; saved identical checks are kept.";
+const EXPECTATIONS_FEATURE_HELP: &str = "Adding or changing an llm_judge (Model) check requires the pro-2197-llm-as-a-judge-expectations feature flag; saved identical checks are kept. A target allows up to 10 Model checks; a request that adds more is rejected, but a target already over the limit can still be edited and reduced.";
 const EXPECTATIONS_GRADING_HELP: &str =
     "Returns 409 expectations_being_graded during grading; try again shortly.";
 

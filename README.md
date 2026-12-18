@@ -269,6 +269,10 @@ completed work against the check title; set `model` to a model ID from
 `models list`, or null for the organization's default. Adding or changing a
 Model check requires the `pro-2197-llm-as-a-judge-expectations` feature flag;
 saved Model checks that you send unchanged are kept.
+A target can have up to 10 Model checks, because each one runs separately and
+adds time and cost; merge related criteria into one check. A request that adds
+more is rejected. A target that already has more stays editable, so you can
+reduce it.
 Output assertions support only stages and procedure stages.
 Supply at least one check. This creates or replaces the complete definition;
 it does not append checks. Omitted `mode` and `is_gating` reset to `all` and
