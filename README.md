@@ -287,6 +287,15 @@ existing caller payloads to use `"CASE"`.
 Scopes also accept `object_type: "SKILL"`. State assertions check only `id`,
 `type`, and supported properties stored in the object graph.
 
+Text comparisons in state, output, and tool-call assertions accept `op` values
+`equals`, `not_equals`, `str_contains`, `str_starts_with`, `str_ends_with`, and
+`regex`; state assertions also accept `in`, `gte`, and `lte`. A `regex` value is
+a non-empty RE2 pattern without slash delimiters, up to 512 UTF-8 bytes and 256
+compiled instructions. It matches anywhere in the text and is case-sensitive
+unless you add an inline flag such as `(?i)`. Lookaround and backreferences are
+not supported. Text over 1 MiB produces an evaluation error; it is not
+truncated.
+
 Delete a stage, procedure-stage, case, or procedure suite with `interloom expectations delete
 <suite-id>`, or MCP `expectations_delete` with the suite ID in `id`. Use the
 root suite's `id` from a read or set response, not `target.id`. This deletes the
