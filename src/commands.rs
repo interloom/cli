@@ -121,6 +121,7 @@ pub fn api_resources() -> Vec<Resource> {
         ..Default::default()
     };
     vec![
+        Resource { read_only: true, no_get: true, ..r("activity", "activity item") },
         Resource { read_only: true, ..r("agent-requests", "agent request") },
         Resource {
             idempotent_create: true,
@@ -1496,6 +1497,9 @@ pub fn root_for_first_arg(first: Option<&str>) -> Command {
         ("expectations", expectations_write_cmd),
         ("skills", || resource_cmd(&api_resource("skills"))),
         ("agents", agents_cmd),
+        ("activity", || {
+            resource_cmd(&api_resource("activity")).long_about("List the conversations relevant to the API key owner, latest activity first: cases they follow, were mentioned in, or got an agent request in, and their Odin chats. Listing does not mark anything as viewed. New activity moves a conversation to the first page.")
+        }),
         ("agent-requests", agent_requests_cmd),
         ("assistant-chats", assistant_chats_cmd),
         ("models", || resource_cmd(&api_resource("models"))),

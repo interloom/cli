@@ -136,6 +136,23 @@ async fn requests_and_pagination() {
             .contains("cursor=next")
     );
     assert!(requests.is_empty());
+    let activity = run(
+        cli(&base).args(["activity", "list", "--all", "--limit", "1"]),
+        0,
+    )
+    .await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&activity).unwrap(),
+        json!({"data":[{"n":18446744073709551617_u128},{"n":2}]})
+    );
+    let first = requests.try_recv().unwrap().0;
+    assert_eq!(first.path(), "/api/v1/public/activity");
+    assert!(first.query().unwrap().contains("limit=1"));
+    let second = requests.try_recv().unwrap().0;
+    assert!(
+        second.query().unwrap().contains("cursor=next")
+            && second.query().unwrap().contains("limit=1")
+    );
     let raw = "{ \"title\": \"a & b\" }\n";
     run(cli(&base).args(["cases", "create", "--data", raw]), 0).await;
     assert_eq!(requests.try_recv().unwrap().1, raw);

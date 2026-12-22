@@ -533,6 +533,26 @@ interloom users list
 interloom users get <id>
 ```
 
+## Activity
+
+List the conversations relevant to the API key owner, latest activity first:
+
+```sh
+interloom activity list --limit 30
+interloom activity list --all
+```
+
+The list covers cases the owner follows (created, assigned, posted in, or
+mentioned in), cases with an agent request for the owner, and the owner's Odin
+chats. Each item has `kind` (`case` or `assistant_chat`), `id`, `title`,
+`thread`, `last_activity_at`, `reasons` (`following`, `mentioned`, `request`),
+`viewer_has_updates`, `pending_request_count`, `request_ids`, and
+`latest_mention_event_id`. Read requests with `agent-requests get` and events
+with `threads events`. A sub-case is its own item. Listing does not mark
+anything as viewed. New activity moves a conversation to the top, so reload
+the first page to see it. There is no `get` command. MCP exposes
+`activity_list`.
+
 ## Agent requests
 
 ```sh
@@ -559,6 +579,10 @@ Repeating the same answer or dismissal returns the closed request. Conflicting
 actions return `409 agent_request_closed`; inactive work can return
 `409 agent_request_obsolete`. Invalid answers return
 `400 invalid_agent_request_answer`.
+
+A dismissed request has a `closure_reason`: `human_dismissed` when a person
+dismissed it, or `work_cancelled`, `work_replaced`, `case_closed`,
+`integration_disabled`, or `integration_deleted` when Interloom closed it.
 
 MCP exposes `agent-requests_list`, `agent-requests_get`,
 `agent-requests_answer`, and `agent-requests_dismiss`. Action tools take `id`;
