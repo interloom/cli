@@ -473,6 +473,96 @@ fn tools() -> Vec<Tool> {
         |c, _| c.get("users", "me"),
     ));
     t.push(tool(
+        "users_pinned_items_list",
+        cmds::PINS_LIST_HELP,
+        object_s(Vec::new(), &[]),
+        |c, _| c.list("users/me/pinned-items", None),
+    ));
+    t.push(tool(
+        "users_pinned_items_add",
+        cmds::PIN_HELP,
+        object_s(
+            vec![
+                p("type", string_s("object type, such as CASE or USER")),
+                p("id", string_s("object ID")),
+            ],
+            &["type", "id"],
+        ),
+        |c, a| {
+            cmds::set_pin(
+                c,
+                &a.required_string("type")?,
+                &a.required_string("id")?,
+                true,
+            )
+        },
+    ));
+    t.push(tool(
+        "users_pinned_items_remove",
+        cmds::UNPIN_HELP,
+        id_schema("pinned object ID"),
+        |c, a| cmds::set_pin(c, "", &a.required_string("id")?, false),
+    ));
+    let mut props = vec![
+        p(
+            "scope_type",
+            string_s("space, procedure, procedure_stage, case, or stage"),
+        ),
+        p("scope_id", string_s("scope ID")),
+    ];
+    for (name, help) in cmds::QUALITY_BOUNDS {
+        props.push(p(name, string_s(help)));
+    }
+    t.push(tool(
+        "quality-metrics_get",
+        cmds::QUALITY_METRICS_HELP,
+        object_s(props, &["scope_type", "scope_id"]),
+        |c, a| {
+            let mut q = Query::default();
+            for (name, _) in cmds::QUALITY_BOUNDS {
+                if let Some(v) = a.string(name)? {
+                    q.set(name, v);
+                }
+            }
+            cmds::quality_metrics(
+                c,
+                &a.required_string("scope_type")?,
+                &a.required_string("scope_id")?,
+                &q,
+            )
+        },
+    ));
+    t.push(get_sub_tool(
+        "spaces_quality_watches_list",
+        cmds::QUALITY_WATCHES_LIST_HELP,
+        "space_id",
+        "Space ID",
+        |id| format!("spaces/{id}/quality-watches"),
+    ));
+    t.push(tool(
+        "spaces_quality_watches_set",
+        cmds::QUALITY_WATCHES_SET_HELP,
+        object_s(
+            vec![
+                p("space_id", string_s("Space ID")),
+                p(
+                    "data",
+                    data_s("JSON body with watch and unwatch arrays (both required)"),
+                ),
+            ],
+            &["space_id", "data"],
+        ),
+        |c, a| {
+            let space = a.required_string("space_id")?;
+            let body = body_from_args(a, &Resource::default(), false)?;
+            c.create(
+                &format!("spaces/{}/quality-watches", path_escape(&space)),
+                &body,
+                &[],
+            )
+        },
+    ));
+    t.push(tool(
         "threads_get",
         "Get a single thread by ID",
         id_schema("thread ID"),

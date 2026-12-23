@@ -582,7 +582,7 @@ fn get_sub(
     })
 }
 
-const EXPECTATIONS_FEATURE_HELP: &str = "Adding or changing an llm_judge (Model) check requires the pro-2197-llm-as-a-judge-expectations feature flag; saved identical checks are kept. A target allows up to 10 Model checks; a request that adds more is rejected, but a target already over the limit can still be edited and reduced.";
+const EXPECTATIONS_FEATURE_HELP: &str = "Adding or changing an llm_judge (Model) check requires a model available to the organization, or null for its default model; saved identical checks are kept. A target allows up to 10 Model checks; a request that adds more is rejected, but a target already over the limit can still be edited and reduced.";
 const EXPECTATIONS_GRADING_HELP: &str =
     "Returns 409 expectations_being_graded during grading; try again shortly.";
 
@@ -633,6 +633,9 @@ fn expectations_write_cmd() -> Command {
         .subcommand(set)
         .subcommand(del)
 }
+
+pub const QUALITY_WATCHES_LIST_HELP: &str = "List the stage metrics watched in a Space and the ones available to watch, without values or dates. Each item has a procedure_stage target, a metric (pass_rate or average_elapsed_seconds), and a status (watched or available). Requires Space manager or owner access.";
+pub const QUALITY_WATCHES_SET_HELP: &str = "Add or remove stage quality watches for everyone in the Space. The JSON body needs both watch and unwatch arrays of {\"target\":{\"type\":\"procedure_stage\",\"id\":\"...\"},\"metric\":\"pass_rate\"} items; metric is pass_rate or average_elapsed_seconds. Existing watches keep their order and new watches go last. Adding an existing watch or removing a missing one does nothing. Returns the updated list. Requires Space manager or owner access.";
 
 fn spaces_cmd() -> Command {
     let members_list = paging_flags(
@@ -700,9 +703,30 @@ fn spaces_cmd() -> Command {
         .subcommand(trigger_get)
         .subcommand(trigger_update);
 
+    let watches_list = get_sub(
+        "list <space-id>",
+        "List a Space's watched and available stage metrics",
+        |id| format!("spaces/{id}/quality-watches"),
+    )
+    .long_about(QUALITY_WATCHES_LIST_HELP);
+    let watches_set = body_flags(
+        command("set <space-id>", "Add or remove a Space's quality watches")
+            .long_about(QUALITY_WATCHES_SET_HELP)
+            .run(|ctx| {
+                let c = new_client(ctx)?;
+                let body = read_body(ctx)?;
+                let path = format!("spaces/{}/quality-watches", path_escape(&ctx.args[0]));
+                print_result(&c.create(&path, &body, &[])?)
+            }),
+    );
+    let watches = command("quality-watches", "Manage a Space's stage quality watches")
+        .subcommand(watches_list)
+        .subcommand(watches_set);
+
     resource_cmd(&api_resource("spaces"))
         .subcommand(members)
         .subcommand(trigger)
+        .subcommand(watches)
         .subcommand(usage_cmd("spaces"))
         .subcommand(space_email_cmd())
 }
@@ -1212,13 +1236,108 @@ fn case_ingestions_cmd() -> Command {
         .subcommand(errors)
 }
 
+pub const PIN_HELP: &str = "Pin an object for the API key user. Type is CASE, DATABASE, FILE, NOTE, PROCEDURE, SKILL, SPACE, TOOL, or USER (use USER for agents). New pins go last; pinning again returns the pin and keeps its position. Returns 404 when the user cannot read the object and 409 at the limit of 50 pins.";
+pub const UNPIN_HELP: &str = "Unpin an object for the API key user by the object's ID. The object is not deleted. Removing a pin that does not exist also succeeds.";
+pub const PINS_LIST_HELP: &str = "List the API key user's pinned items in their order, without pagination (at most 50). Omits deleted objects, objects the user can no longer read, and pins without a public resource, such as Surfaces and Odin chats.";
+const PINS: &str = "users/me/pinned-items";
+
+pub fn set_pin(c: &Client, kind: &str, id: &str, pin: bool) -> Result<Vec<u8>, Error> {
+    if pin {
+        let body = serde_json::to_vec(&json!({"type": kind.to_uppercase(), "id": id}))?;
+        c.create(PINS, &body, &[])
+    } else {
+        c.delete(PINS, id, &[])?;
+        Ok(serde_json::to_vec(&json!({"id": id, "pinned": false}))?)
+    }
+}
+
 fn users_cmd() -> Command {
-    resource_cmd(&api_resource("users")).subcommand(
-        command("me", "Show the authenticated user").run(|ctx| {
+    let pins = command("pinned-items", "Manage the API key user's pinned items")
+        .subcommand(
+            command("list", "List your pinned items")
+                .long_about(PINS_LIST_HELP)
+                .run(|ctx| {
+                    let c = new_client(ctx)?;
+                    print_result(&c.list(PINS, None)?)
+                }),
+        )
+        .subcommand(
+            command("add <type> <id>", "Pin an object")
+                .long_about(PIN_HELP)
+                .run(|ctx| {
+                    let c = new_client(ctx)?;
+                    print_result(&set_pin(&c, &ctx.args[0], &ctx.args[1], true)?)
+                }),
+        )
+        .subcommand(
+            command("remove <object-id>", "Unpin an object")
+                .long_about(UNPIN_HELP)
+                .run(|ctx| {
+                    let c = new_client(ctx)?;
+                    print_result(&set_pin(&c, "", &ctx.args[0], false)?)
+                }),
+        );
+    resource_cmd(&api_resource("users"))
+        .subcommand(command("me", "Show the authenticated user").run(|ctx| {
             let c = new_client(ctx)?;
             print_result(&c.get("users", "me")?)
-        }),
+        }))
+        .subcommand(pins)
+}
+
+pub const QUALITY_METRICS_HELP: &str = "Read stage quality for a scope. Scope type is space, procedure, or procedure_stage (source stages; space managers and owners only), or case or stage (runtime stages). Counts include completed pass/fail attempts and retries; pass_rate is a fraction, or null without evaluated attempts. Decimals are JSON strings. Bounds filter completion time, not start time; omitted bounds mean all time up to now. Returns 400 for an invalid range and 404 for an unknown or inaccessible scope.";
+pub const QUALITY_BOUNDS: [(&str, &str); 3] = [
+    (
+        "completed_at_from",
+        "inclusive completion time with timezone offset, such as 2026-12-01T00:00:00Z",
+    ),
+    (
+        "completed_at_to",
+        "exclusive completion time with timezone offset",
+    ),
+    (
+        "as_of",
+        "inclusive observation cutoff with timezone offset; defaults to now",
+    ),
+];
+
+pub fn quality_metrics(
+    c: &Client,
+    scope_type: &str,
+    scope_id: &str,
+    q: &Query,
+) -> Result<Vec<u8>, Error> {
+    let path = format!(
+        "quality-metrics/{}/{}",
+        path_escape(scope_type),
+        path_escape(scope_id)
+    );
+    c.list(&path, Some(q))
+}
+
+fn quality_metrics_cmd() -> Command {
+    let mut get = command(
+        "get <scope-type> <scope-id>",
+        "Get quality metrics for a space, procedure, procedure stage, case, or stage",
     )
+    .long_about(QUALITY_METRICS_HELP)
+    .run(|ctx| {
+        let mut q = Query::default();
+        for (name, _) in QUALITY_BOUNDS {
+            let v = ctx.str(&name.replace('_', "-"));
+            if !v.is_empty() {
+                q.set(name, v);
+            }
+        }
+        let c = new_client(ctx)?;
+        print_result(&quality_metrics(&c, &ctx.args[0], &ctx.args[1], &q)?)
+    });
+    for (name, help) in QUALITY_BOUNDS {
+        get = get.arg(flag(&name.replace('_', "-"), help));
+    }
+    command("quality-metrics", "Read stage quality metrics")
+        .arg(config_flag())
+        .subcommand(get)
 }
 
 pub fn thread_message_body_json(text: &str, file_ids: &[String]) -> Vec<u8> {
@@ -1495,6 +1614,7 @@ pub fn root_for_first_arg(first: Option<&str>) -> Command {
             stage_expectations_cmd("procedure-stages", "procedure-stage")
         }),
         ("expectations", expectations_write_cmd),
+        ("quality-metrics", quality_metrics_cmd),
         ("skills", || resource_cmd(&api_resource("skills"))),
         ("agents", agents_cmd),
         ("activity", || {

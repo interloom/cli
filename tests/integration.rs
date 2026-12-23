@@ -153,6 +153,55 @@ async fn requests_and_pagination() {
         second.query().unwrap().contains("cursor=next")
             && second.query().unwrap().contains("limit=1")
     );
+    run(
+        cli(&base).args(["users", "pinned-items", "add", "case", "c1"]),
+        0,
+    )
+    .await;
+    let (uri, body) = requests.try_recv().unwrap();
+    assert_eq!(uri.path(), "/api/v1/public/users/me/pinned-items");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap(),
+        json!({"type":"CASE","id":"c1"})
+    );
+    let unpinned = run(
+        cli(&base).args(["users", "pinned-items", "remove", "c1"]),
+        0,
+    )
+    .await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&unpinned).unwrap(),
+        json!({"id":"c1","pinned":false})
+    );
+    assert_eq!(
+        requests.try_recv().unwrap().0.path(),
+        "/api/v1/public/users/me/pinned-items/c1"
+    );
+    run(
+        cli(&base).args([
+            "quality-metrics",
+            "get",
+            "procedure_stage",
+            "s1",
+            "--completed-at-from",
+            "2026-12-01T00:00:00+01:00",
+            "--as-of",
+            "2026-12-20T00:00:00Z",
+        ]),
+        0,
+    )
+    .await;
+    let uri = requests.try_recv().unwrap().0;
+    assert_eq!(
+        uri.path(),
+        "/api/v1/public/quality-metrics/procedure_stage/s1"
+    );
+    let q = uri.query().unwrap();
+    assert!(
+        q.contains("completed_at_from=2026-12-01T00%3A00%3A00%2B01%3A00")
+            && q.contains("as_of=")
+            && !q.contains("completed_at_to")
+    );
     let raw = "{ \"title\": \"a & b\" }\n";
     run(cli(&base).args(["cases", "create", "--data", raw]), 0).await;
     assert_eq!(requests.try_recv().unwrap().1, raw);

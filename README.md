@@ -266,9 +266,8 @@ Targets must be `STAGE`, `PROCEDURE_STAGE`, `CASE`, or `PROCEDURE`, and you must
 Check definitions use `human_review`, `output_assertion`, `state_assertion`,
 `tool_calls`, or `llm_judge`. An `llm_judge` (Model) check has a model grade the
 completed work against the check title; set `model` to a model ID from
-`models list`, or null for the organization's default. Adding or changing a
-Model check requires the `pro-2197-llm-as-a-judge-expectations` feature flag;
-saved Model checks that you send unchanged are kept.
+`models list`, or null for the organization's default. Saved Model checks
+that you send unchanged are kept.
 A target can have up to 10 Model checks, because each one runs separately and
 adds time and cost; merge related criteria into one check. A request that adds
 more is rejected. A target that already has more stays editable, so you can
@@ -389,6 +388,22 @@ member. Membership roles accepted by writes are `member`, `manager`, and
 interloom spaces members list <space-id>
 interloom spaces members add <space-id> <user-id> --role viewer
 interloom spaces members remove <space-id> <user-id>
+```
+
+### Space quality watches
+
+List the stage metrics that a Space watches and the ones it can watch, or add
+and remove watches for everyone in the Space. Both commands require Space
+manager or owner access. Each item has a `procedure_stage` target, a `metric`
+(`pass_rate` or `average_elapsed_seconds`), and a `status` (`watched` or
+`available`); the list has no values or dates. The `set` body needs both
+`watch` and `unwatch` arrays. New watches go last. Adding an existing watch or
+removing a missing one does nothing. MCP exposes `spaces_quality_watches_list`
+and `spaces_quality_watches_set`.
+
+```sh
+interloom spaces quality-watches list <space-id>
+interloom spaces quality-watches set <space-id> -d '{"watch":[{"target":{"type":"procedure_stage","id":"<procedure-stage-id>"},"metric":"pass_rate"}],"unwatch":[]}'
 ```
 
 ### Databases
@@ -532,6 +547,45 @@ interloom users me        # the authenticated user
 interloom users list
 interloom users get <id>
 ```
+
+### Pinned items
+
+List, add, or remove the API key user's pins. The list keeps the user's order,
+has no pagination, and omits pins the user cannot open. Pin types are `CASE`,
+`DATABASE`, `FILE`, `NOTE`, `PROCEDURE`, `SKILL`, `SPACE`, `TOOL`, and `USER`
+(use `USER` for agents); the CLI changes the type to upper case. Pinning again
+keeps the position. A user can have at most 50 pins (HTTP 409 at the limit),
+and an object the user cannot read returns HTTP 404. `remove` takes the object
+ID, does not delete the object, and succeeds when the object is not pinned.
+MCP exposes `users_pinned_items_list`, `users_pinned_items_add`, and
+`users_pinned_items_remove`.
+
+```sh
+interloom users pinned-items list
+interloom users pinned-items add case <case-id>
+interloom users pinned-items remove <object-id>
+```
+
+## Quality metrics
+
+Read stage quality for a `space`, `procedure`, or `procedure_stage` (source
+stages, Space managers and owners only), or for a visible `case` or `stage`
+(runtime stages):
+
+```sh
+interloom quality-metrics get space <space-id>
+interloom quality-metrics get case <case-id> --completed-at-from 2026-12-01T00:00:00Z --completed-at-to 2027-01-01T00:00:00Z
+```
+
+Counts include completed pass and fail attempts, also retries. `pass_rate` is a
+fraction, or null when no attempt was evaluated. Source scopes return
+`average_elapsed_seconds`; case scopes return `elapsed_seconds`, and
+`case_quality` when case-level observations exist. Decimals are JSON strings.
+`--completed-at-from` (inclusive) and `--completed-at-to` (exclusive) filter by
+completion time, and `--as-of` (inclusive) sets the observation cutoff. All
+bounds need a timezone offset; omitted bounds mean all time up to now. An
+invalid range returns HTTP 400. For agent usage and cost, use the usage
+commands. MCP exposes `quality-metrics_get`.
 
 ## Activity
 
