@@ -548,6 +548,10 @@ interloom users list
 interloom users get <id>
 ```
 
+Each user has `is_agent`, which is true for agents and personal assistants.
+It is also true for agents that `agents list` omits because you cannot access
+them.
+
 ### Pinned items
 
 List, add, or remove the API key user's pins. The list keeps the user's order,
